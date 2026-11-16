@@ -2,7 +2,8 @@
 
 **Current English headset UI and complete controls: [Quest operator interface](QUEST_UI.md).** With USB ADB reverse,
 Quest Browser opens `https://localhost:8012`; select **Pass-through**. Left-stick click / right-stick hold opens the
-menu; right-stick short click switches immersive / corner camera. Heading lock starts ON (looking around does not
+menu; right-stick short click switches centered / corner camera. Centered is the Quest server default; immersive
+is optional on the View page. Heading lock starts ON (looking around does not
 turn the robot). The Turkish walkthrough below uses historical UI labels; red **PAUSE** leaves SONIC running.
 
 Tek deneme, baştan sona PLAN §0 senaryosu. MuJoCo'yu gerçek robot gibi düşün. Ayrıntılar ve ölçümler:

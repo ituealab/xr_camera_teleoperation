@@ -546,7 +546,7 @@ class QuestServer:
         c = shift / w
         common = dict(aspect=(w - shift) / h, height=height, distanceToCamera=dist, interpolate=True, seq=f["seq"],
                       position=list(CORNER_POSITION) if self.view == "corner" else [0.0, 0.0, 0.0],
-                      fit="cover" if self.view == "immersive" else "fixed")
+                      fit="cover" if self.view == "immersive" else "contain")
         return [image_plane(src=f["left"], key=VIEW_KEYS[0], layers=1, crop=[c, 1.0 - c], **common),
                 image_plane(src=right, key=VIEW_KEYS[1], layers=2, crop=[0.0, 1.0 - c], **common)]
 
@@ -730,9 +730,9 @@ def main():
     ap.add_argument("--record", default=None, help="append every published message to this JSONL file")
     ap.add_argument("--camera", default=None, metavar="ZMQ",
                     help="robot stereo stream to show in the headset (PC2: tcp://192.168.123.164:5605)")
-    ap.add_argument("--view", choices=ui.VIEWS, default="immersive",
-                    help="immersive: fills headset view; corner: small lower-right camera over AR passthrough; "
-                         "ego: centered window; none: hide camera. Enter using the browser's Pass-through button.")
+    ap.add_argument("--view", choices=ui.VIEWS, default="ego",
+                    help="ego: centered window (default); corner: small lower-right camera over AR passthrough; "
+                         "immersive: fills headset view; none: hide camera. Enter using the browser's Pass-through button.")
     ap.add_argument("--view-vfov-deg", type=float, default=70.0,
                     help="camera vertical FOV (immersive size, stereo convergence), only for camera packets without vfov_deg")
     ap.add_argument("--camera-baseline", type=float, default=0.12,

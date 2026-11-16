@@ -302,7 +302,7 @@ def test_right_stick_hold_toggles_the_panel_with_one_controller():
     assert r.step().view is None and r.view == "ego"
 
 
-@pytest.mark.parametrize("initial,expected", [("immersive", "corner"), ("corner", "immersive"),
+@pytest.mark.parametrize("initial,expected", [("immersive", "corner"), ("corner", "ego"),
                                                ("ego", "corner"), ("none", "corner")])
 def test_right_short_click_switches_view_on_release_without_a_pause(initial, expected):
     r = Rig(status("active"))
@@ -314,6 +314,19 @@ def test_right_short_click_switches_view_on_release_without_a_pause(initial, exp
     out = r.step()
     assert out.view == expected and out.requests == () and not r.panel.open
     assert r.run(0.2) == [] and r.view == expected
+
+
+def test_camera_shortcut_round_trip_and_english_map_match_centered_default():
+    r = Rig(status("active"))
+    assert r.panel.view == r.view == "ego"
+    assert ui.VIEWS[0] == "ego" and ui.VIEW_LABELS["ego"] == "Centered"
+    assert "Camera shortcut: centered / corner + passthrough" in ui.CONTROLLER_MAP
+    for expected in ("corner", "ego", "corner", "ego"):
+        r.ctrl["stick_press"] = True
+        assert r.run(0.1) == []
+        r.ctrl["stick_press"] = False
+        out = r.step()
+        assert out.view == expected and out.requests == () and not r.panel.open
 
 
 def test_left_stick_click_is_immediate_and_preserves_panel_pause_ownership():
@@ -532,7 +545,7 @@ def test_every_page_and_strip_uses_english_including_knobs_and_dynamic_states(st
     texts.extend(t for t, _ in r.panel.strip().segments)
     assert not any(ch in "çÇğĞıİöÖşŞüÜ" for text in texts for ch in text)
     assert all(kb.label.isascii() for kb in KNOBS.values())
-    assert {"PAUSE", "Controls", "Immersive", "Corner", "Window", "Off", "Start", "Calibrate & engage"} <= set(texts)
+    assert {"PAUSE", "Controls", "Immersive", "Corner", "Centered", "Off", "Start", "Calibrate & engage"} <= set(texts)
     assert ("Node offline: robot controls disabled" in texts) == (state == "offline")
 
 

@@ -17,22 +17,31 @@ camera and panel. The app does not access, capture, or transmit Quest passthroug
 
 | View | What you see |
 |---|---|
-| **Immersive** | Large robot camera view covering the headset viewport. Image aspect is preserved; viewport edges can crop the image. |
-| **Corner** | Small head-locked camera at the lower right, with the room visible around it in passthrough. |
-| **Window** | Centered camera window at 1 m, preserving the previous `ego` mode. |
+| **Centered** (default, `ego`) | The original centered camera window: 0.45 m tall at 1 m (about 25° vertically). |
+| **Corner** | Readable head-locked camera at the lower right, fully inside both eyes' visible area, with the room visible around it in passthrough. |
+| **Immersive** (optional) | Large robot camera view covering the headset viewport. Image aspect is preserved; viewport edges can crop the image. |
 | **Off** | Robot camera hidden; room and operator UI remain visible in passthrough. |
 
-**Short-click the right stick** to switch Immersive ↔ Corner. A click changes the view on release and does not
-pause the robot. From Window or Off, the first click selects Corner; the next selects Immersive. The View page
+**Short-click the right stick** to switch Centered ↔ Corner. A click changes the view on release and does not
+pause the robot. From Immersive or Off, the first click selects Corner; the next selects Centered. The View page
 also offers every mode with the existing 0.6 s hold-to-confirm interaction.
 
-Corner camera height is 0.24 m at a 1 m plane distance, offset 0.48 m right and 0.22 m down. Immersive size follows
-the headset's eye projection, including asymmetric FOV and eye separation. Each eye retains its own stereo image;
-mono feeds appear in both eyes. Existing stereo convergence and frame flow control remain active. The camera is
-removed after the existing 0.5 s stale timeout; a frozen picture is never left looking live.
+Corner camera height is 0.28 m at a 1 m plane distance (about 16° vertically), with a preferred offset of 0.40 m
+right and 0.24 m down. Before each draw, the client intersects both eye frusta with the image plane, reserving 9%
+of each viewport at every edge. It pulls the corner inward to fit; unusually narrow FOVs or wide images can also
+reduce its size. The entire post-convergence image stays visible without stretching or extra image cropping.
+Centered uses the same containment guard and retains its original size on normal Quest projections.
 
-The Quest server, full-body sim/robot launchers, and normal Quest teleop launcher now start in Immersive. Explicit
-`--view ego` still selects Window. The historical `xr_frame_record.sh` benchmark keeps its centered test window.
+Placement uses the runtime's true viewer pose in the camera rig's world frame. Three.js's combined stereo
+camera is a shifted culling viewpoint and must not be used as the head anchor. The fit accounts for asymmetric
+FOVs, eye separation, eye orientation, and near/far clipping. Both stereo planes share the same placement and
+scale, while each eye retains its own image on its own render layer; mono feeds appear in both eyes. Optional
+Immersive still expands to cover the eye viewports. Existing stereo convergence and frame flow control remain
+active. The camera is removed after the existing 0.5 s stale timeout; a frozen picture is never left looking live.
+
+The Quest server defaults to Centered (`ego`). Launchers must omit `--view` or pass `--view ego` to use this
+default; an explicit `--view immersive` still selects the optional large view. Launcher overrides are integrated
+separately from the operator UI changes. The historical `xr_frame_record.sh` benchmark keeps its centered test window.
 HTTP tools can use `/view?mode=immersive|corner|ego|none`; `/state` reports the selected mode.
 
 ## Controller map
@@ -55,7 +64,7 @@ Each controller operates its corresponding robot hand. B/A are on the right cont
 | A+B on the right / X+Y on the left | Toggle Heading lock once. The chord consumes A/X until release. |
 | A+B+X+Y hold 0.5 s, both controllers tracked | Pause; SONIC stays running. |
 | Left stick click | Open / close menu immediately. |
-| Right stick short click | Switch Immersive / Corner on release. |
+| Right stick short click | Switch Centered / Corner on release. |
 | Right stick hold 0.6 s | Open / close menu once; works with a single right controller. Release does not also switch the view. |
 | Controller ray + trigger / hand ray + index pinch | Select menu items. Robot/view changes require 0.6 s hold; tabs, close and red PAUSE act immediately. |
 
@@ -94,6 +103,8 @@ data/quest-env/bin/python -m pytest -q \
 
 These verify English UI states, calibration messages, neutral head-hold feedback, heading copy, controller
 shortcut timing, one-controller menu access, stale/lost inputs, stereo layouts, same-frame mode changes, stale
-camera removal, transparent scene clearing, and viewport coverage. They do not replace checking headset comfort,
-stereo fusion, or the room compositor on a physical Quest. After applying this code, reopen the page at the next
+camera removal, transparent scene clearing, true viewer anchoring with transformed camera rigs, full image
+containment in both asymmetric/canted eye frusta, portrait/wide images, and optional immersive coverage. They do
+not replace checking headset comfort, stereo fusion, or the room compositor on a physical Quest. After applying
+this code, reopen the page at the next
 safe service update so it receives the updated injected client components. No live service is restarted by these tests.

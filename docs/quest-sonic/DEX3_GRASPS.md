@@ -30,7 +30,7 @@ controller grasps also work with `hands.retarget=false` or `controller_arms=fals
 | A+B on the right, or X+Y on the left | Toggle heading lock once; consumes A/X until release |
 | A+B+X+Y held 0.5 seconds, both controllers fresh | Freeze / pause, leaving SONIC running |
 | Left thumbstick click | Open / close menu |
-| Right thumbstick short click | Toggle immersive robot camera / corner camera over Quest passthrough |
+| Right thumbstick short click | Toggle centered robot camera (default) / fully visible corner camera over Quest passthrough |
 | Right thumbstick held 0.6 seconds | Open / close menu, including with only a right controller; release does not also switch camera view |
 
 B/Y is a pinch only while its same-side A/X is up. A heading or freeze chord cannot become a pause or calibration

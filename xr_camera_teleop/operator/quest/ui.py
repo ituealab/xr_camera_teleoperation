@@ -11,7 +11,7 @@ Opening and closing
          fingertip touches it. A palm turned toward the eyes alone never opens it (manipulation does that all the
          time, and opening pauses the robot); the strip shows the tap hint while the palm is up.
   Close: the X tab, the same menu shortcut, Resume or Calibrate & engage.
-  View:  a short right-stick click switches immersive / corner camera on release, without pausing the robot.
+  View:  a short right-stick click switches centered / corner camera on release, without pausing the robot.
   The panel is world-locked where it opened: `distance` ahead of the head along its heading, `drop` below the eyes
   (chest height), upright and turned to face the operator. Upright, not tilted toward the eyes: a panel tilted to
   face the eyes from chest height leans its lower part toward the operator, and hands held at the waist end up
@@ -59,8 +59,8 @@ from xr_camera_teleop.operator.quest.hand_menu import INDEX_KNUCKLE, HandMenu, H
 PAGES = ("robot", "hareket", "eller", "goruntu", "sistem", "controls")
 PAGE_TITLES = {"robot": "Robot", "hareket": "Motion", "eller": "Hands", "goruntu": "View", "sistem": "System",
                "controls": "Controls"}
-VIEWS = ("immersive", "corner", "ego", "none")
-VIEW_LABELS = {"ego": "Window", "immersive": "Immersive", "corner": "Corner", "none": "Off"}
+VIEWS = ("ego", "corner", "immersive", "none")
+VIEW_LABELS = {"ego": "Centered", "immersive": "Immersive", "corner": "Corner", "none": "Off"}
 STATE_LABELS = {"off": "OFF", "standby": "READY", "active": "ACTIVE", "paused": "PAUSED"}
 SONIC_LABELS = {"controlling": "controlling", "waiting": "waiting", "absent": "offline"}
 MODE_LABELS = {"walk": "WALK", "hands": "HANDS"}
@@ -79,7 +79,7 @@ CONTROLLER_MAP = (
     "A+B+X+Y hold 0.5 s: pause; SONIC stays running",
     "Left stick click: menu · Right short click: camera view",
     "Right stick hold 0.6 s: menu (one controller works too)",
-    "Camera shortcut: immersive / corner + passthrough",
+    "Camera shortcut: centered / corner + passthrough",
     "Menu select: trigger / hand pinch; hold 0.6 s to confirm",
     "Menu opens paused · Red PAUSE keeps the robot paused",
 )
@@ -410,7 +410,7 @@ class Panel:
         self._last_pause = -math.inf
         self.status: Optional[NodeStatus] = None
         self.status_rx: Optional[float] = None
-        self.view = "immersive"
+        self.view = "ego"
         self.rates: dict = {}
         self.frame: Optional[XRFrame] = None
         self.now = 0.0
@@ -462,7 +462,7 @@ class Panel:
 
         toggle, view_click = self._stick_actions(frame, now)
         if view_click:
-            new_view = "immersive" if view == "corner" else "corner"
+            new_view = "ego" if view == "corner" else "corner"
         if not self.open:
             if self.menu.step(frame, now) or toggle:
                 self._open(frame, now, req)
@@ -695,10 +695,10 @@ class Panel:
                     "Full button map and safety shortcuts: Controls tab"]
         if label_id == "goruntu.note":
             return [f"Camera view: {VIEW_LABELS.get(self.view, self.view)} (stereo)",
-                    "Immersive: fills the headset view; edges may be cropped.",
-                    "Corner: small lower-right image; room visible around it.",
-                    "Window: centered image · Off: hide robot camera.",
-                    "Right stick short click: immersive / corner.",
+                    "Centered: default camera window, 1 m ahead.",
+                    "Corner: full image at lower right; room visible around it.",
+                    "Immersive: optional large view · Off: hide robot camera.",
+                    "Right stick short click: centered / corner.",
                     "Choose Pass-through in the browser to see your room.",
                     "An opaque VR session cannot show Quest passthrough."]
         if label_id == "controls.map":

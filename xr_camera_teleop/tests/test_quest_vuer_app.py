@@ -6,6 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from xr_camera_teleop.operator.quest.vuer_app import (ELEMENTS_JS, ENVIRONMENT_TAG, IMAGE_TAG, RAY_TAG, RECONNECT_DIAL_MS,
@@ -153,28 +154,49 @@ def test_server_scene_replaces_the_client_scene_without_cameras():
     assert out == {"tag": "Scene", "bg": [ENVIRONMENT_TAG, "Head"], "img": IMAGE_TAG, "ray": RAY_TAG}
 
 
-# Exercise the actual registered components without a browser or WebGL context. The matrix stub implements
-# only diagonal scale + translation; identity head orientation is enough to check viewport coverage and offsets.
+# Exercise the registered components with general 4x4 matrix math, without browser/WebGL or live services.
+# Python builds the runtime eye/viewer poses and independently projects every image corner into each eye.
 ELEMENT_HARNESS = r"""
 const vm = require('node:vm');
-const src = require('node:fs').readFileSync(0, 'utf8').replace(/^<script>|<\/script>$/g, '');
+const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const src = input.script.replace(/^<script>|<\/script>$/g, '');
 class Matrix {
   constructor() { this.elements = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]; }
-  compose(v,q,s) { this.elements[0]=s.x; this.elements[5]=s.y; this.elements[10]=s.z;
-    this.elements[12]=v.x; this.elements[13]=v.y; this.elements[14]=v.z; return this; }
-  copy(m) { this.elements=m.elements.slice(); return this; }
-  invert() { this.elements[12]*=-1; this.elements[13]*=-1; this.elements[14]*=-1; return this; }
-  multiplyMatrices(a,b) { this.copy(b); for (let i=12;i<15;i++) this.elements[i]+=a.elements[i]; return this; }
+  fromArray(a) { this.elements=Array.from(a); return this; }
+  compose(v,q,s) { this.elements=[s.x,0,0,0, 0,s.y,0,0, 0,0,s.z,0, v.x,v.y,v.z,1]; return this; }
+  copy(m) { return this.fromArray(m.elements); }
+  invert() {
+    const rows=Array.from({length:4},(_,r)=>Array.from({length:8},(_,c)=>c<4?this.elements[4*c+r]:+(c-4===r)));
+    for(let c=0;c<4;c++) {
+      let k=c; for(let r=c+1;r<4;r++) if(Math.abs(rows[r][c])>Math.abs(rows[k][c])) k=r;
+      [rows[c],rows[k]]=[rows[k],rows[c]];
+      const pivot=rows[c][c]; rows[c]=rows[c].map(v=>v/pivot);
+      for(let r=0;r<4;r++) if(r!==c) { const f=rows[r][c]; rows[r]=rows[r].map((v,i)=>v-f*rows[c][i]); }
+    }
+    this.elements=Array.from({length:16},(_,i)=>rows[i%4][4+Math.floor(i/4)]); return this;
+  }
+  multiplyMatrices(a,b) {
+    const x=a.elements,y=b.elements;
+    this.elements=Array.from({length:16},(_,i)=>{
+      const r=i%4,c=Math.floor(i/4); let v=0; for(let k=0;k<4;k++) v+=x[k*4+r]*y[c*4+k]; return v;
+    }); return this;
+  }
+  multiply(m) { return this.multiplyMatrices(this,m); }
+  premultiply(m) { return this.multiplyMatrices(m,this); }
 }
 class Vector {
   constructor(x=0,y=0,z=0) { Object.assign(this,{x,y,z}); }
   setFromMatrixPosition(m) { this.x=m.elements[12]; this.y=m.elements[13]; this.z=m.elements[14]; return this; }
-  applyMatrix4(m) { this.x+=m.elements[12]; this.y+=m.elements[13]; this.z+=m.elements[14]; return this; }
+  applyMatrix4(m) {
+    const e=m.elements,x=this.x,y=this.y,z=this.z,w=e[3]*x+e[7]*y+e[11]*z+e[15];
+    this.x=(e[0]*x+e[4]*y+e[8]*z+e[12])/w;this.y=(e[1]*x+e[5]*y+e[9]*z+e[13])/w;
+    this.z=(e[2]*x+e[6]*y+e[10]*z+e[14])/w;return this;
+  }
 }
 class Quaternion { setFromEuler() { return this; } }
-class Texture { constructor() { this.offset={set(){}}; this.repeat={set(){}}; } }
+class Texture { constructor() { this.image={};this.offset={set(){}};this.repeat={set(){}}; } }
 let effects=[],frames=[],mesh;
-const gl={alpha:1, getClearAlpha(){return this.alpha},setClearAlpha(a){this.alpha=a},xr:{isPresenting:true}};
+const gl={alpha:1,getClearAlpha(){return this.alpha},setClearAlpha(a){this.alpha=a},xr:{isPresenting:true}};
 const scene={background:'opaque'};
 const React={createElement:(type,props,...children)=>({type,props,children}),
   useMemo:fn=>fn(),useCallback:fn=>fn,useEffect:fn=>{},useLayoutEffect:fn=>effects.push(fn),
@@ -188,59 +210,168 @@ const components=VUER.CONTRIB_COMPONENT_LIST;
 components.XrtEnvironment(); const cleanup=effects.pop()();
 const env={background:scene.background,alpha:gl.alpha};
 cleanup(); env.restoredBackground=scene.background; env.restoredAlpha=gl.alpha;
-const head=new Matrix(); head.elements[12]=3; head.elements[13]=1.6;
-gl.xr.getCamera=()=>({matrixWorld:head});
-function render(props,xr=true,offset=0.15,pair=false) {
-  gl.xr.isPresenting=xr;
-  effects=[];frames=[];mesh={matrixWorld:new Matrix(),layers:{set(){}}};
-  components.XrtImage({_key:'robot',aspect:1.6,height:0.24,distanceToCamera:1,...props});
-  effects.forEach(fn=>fn());
-  const camera={matrixWorld:new Matrix().copy(head),projectionMatrix:new Matrix()};
-  camera.matrixWorld.elements[12]+=0.032;
-  camera.projectionMatrix.elements[0]=0.8;camera.projectionMatrix.elements[5]=1;
-  camera.projectionMatrix.elements[8]=offset;camera.projectionMatrix.elements[9]=-0.1;
-  if (pair) {
-    const other={matrixWorld:new Matrix().copy(head),projectionMatrix:new Matrix()};
-    other.matrixWorld.elements[12]-=0.032;other.projectionMatrix.elements[0]=0.6;
-    gl.xr.getCamera=()=>({matrixWorld:head,cameras:[camera,other]});
-  }
-  mesh.onBeforeRender(gl,scene,camera);
-  const firstWidth=mesh.matrixWorld.elements[0];
-  if (pair) mesh.onBeforeRender(gl,scene,gl.xr.getCamera().cameras[1]);
-  gl.xr.getCamera=()=>({matrixWorld:head});
-  const m=mesh.matrixWorld.elements;
-  return {width:m[0],height:m[5],x:m[12],y:m[13],z:m[14],...(pair?{firstWidth}:{})};
+function render(c) {
+  gl.xr.isPresenting=c.xr!==false;
+  effects=[];frames=[];let layer;
+  mesh={matrixWorld:new Matrix(),layers:{set(n){layer=n}}};
+  const views=c.eyes.map(e=>({matrix:new Matrix().fromArray(e.local),matrixWorld:new Matrix().fromArray(e.world),
+    projectionMatrix:new Matrix().fromArray(e.projection)}));
+  gl.xr.getCamera=()=>({matrixWorld:new Matrix().fromArray(c.union),cameras:views});
+  gl.xr.getFrame=()=>c.noViewer?null:{getViewerPose:()=>({transform:{matrix:c.viewer}})};
+  gl.xr.getReferenceSpace=()=>({});
+  components.XrtImage({_key:'robot',aspect:c.aspect,height:c.height,distanceToCamera:1,layers:1,...c.props});
+  effects.forEach(fn=>fn()); frames.forEach(fn=>fn());
+  mesh.onBeforeRender(gl,scene,views[0]);
+  const first=mesh.matrixWorld.elements.slice();
+  mesh.onBeforeRender(gl,scene,views.at(-1));
+  return {matrix:mesh.matrixWorld.elements,first,layer,visible:mesh.visible,culled:mesh.frustumCulled};
 }
-console.log(JSON.stringify({env,corner:render({position:[0.48,-0.22,0]}),
-  immersive:render({fit:'cover'}),leftAsym:render({fit:'cover'},true,-0.15),
-  inline:render({fit:'cover'},false),pair:render({fit:'cover'},true,0.15,true),
-  world:render({frame:'world',position:[1,2,3]})}));
+console.log(JSON.stringify({env,cases:input.cases.map(render)}));
 """
+
+
+def matrix_list(m):
+    return m.T.ravel().tolist()
+
+
+def camera_case(*, fit="contain", position=(0.40, -0.24, 0), aspect=1.6, height=0.28,
+                narrow=False, cant=False, moving=False, inline=False, no_viewer=False):
+    from xr_camera_teleop.fullbody.frames import rot_x, rot_y, rot_z
+    head, rig = np.eye(4), np.eye(4)
+    head[:3, 3] = [3, 1.6, -0.4]
+    if moving:
+        head[:3, :3] = rot_y(0.7) @ rot_x(-0.3) @ rot_z(0.2)
+        rig[:3, :3] = rot_y(-0.4)
+        rig[:3, 3] = [-2, 0.3, 1]
+    world_head = rig @ head
+    eyes = []
+    for i, offset in enumerate((-0.036, 0.036)):
+        local_eye = np.eye(4)
+        local_eye[0, 3] = offset
+        local_eye[2, 3] = 0.015  # viewer origin need not lie on the eyes' depth plane
+        if cant:
+            local_eye[:3, :3] = rot_y(0.12 if i else -0.12)
+        eye = head @ local_eye
+        proj = np.zeros((4, 4))
+        proj[0, 0], proj[1, 1] = ((2.2, 2.4) if narrow else (0.85, 1.0 + 0.15 * i))
+        proj[0, 2], proj[1, 2] = ((-0.30, 0.12) if i else (0.24, -0.15))
+        near, far = 0.05, 100
+        proj[2, 2], proj[2, 3], proj[3, 2] = -(far + near) / (far - near), -2 * far * near / (far - near), -1
+        eyes.append(dict(local=matrix_list(eye), world=matrix_list(rig @ eye), projection=matrix_list(proj)))
+    # Deliberately shifted stereo union/culling viewpoint, as in three's setProjectionFromUnion.
+    union = world_head.copy()
+    union[:3, 3] += world_head[:3, :3] @ [0.11, 0, 0.19]
+    if inline:
+        eyes = [dict(eyes[0], local=matrix_list(head), world=matrix_list(world_head))]
+    return dict(viewer=matrix_list(head), union=matrix_list(union), eyes=eyes,
+                aspect=aspect, height=height, xr=not inline, noViewer=no_viewer,
+                props=dict(fit=fit, position=position), expected_head=matrix_list(world_head))
 
 
 @pytest.fixture(scope="module")
 def elements():
     if not shutil.which("node"):
         pytest.skip("needs node")
-    r = subprocess.run(["node", "-e", ELEMENT_HARNESS], input=ELEMENTS_JS, capture_output=True, text=True, timeout=30)
+    cases = {
+        "corner": camera_case(),
+        "right": camera_case(),
+        "centered": camera_case(position=(0, 0, 0), height=0.45),
+        "moving": camera_case(moving=True),
+        "canted": camera_case(cant=True, narrow=True, moving=True),
+        "narrow": camera_case(narrow=True),
+        "wide": camera_case(narrow=True, aspect=32 / 9),
+        "portrait": camera_case(narrow=True, aspect=9 / 16),
+        "inline": camera_case(inline=True, narrow=True),
+        "inline_right": camera_case(inline=True, narrow=True),
+        "fallback": camera_case(no_viewer=True),
+        "immersive": camera_case(fit="cover"),
+        "world": camera_case(fit="fixed", position=(1, 2, 3)),
+    }
+    cases["world"]["props"]["frame"] = "world"
+    for name in ("right", "inline_right"):
+        cases[name]["props"]["layers"] = 2
+    r = subprocess.run(["node", "-e", ELEMENT_HARNESS],
+                       input=json.dumps(dict(script=ELEMENTS_JS, cases=list(cases.values()))),
+                       capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
-    return json.loads(r.stdout)
+    out = json.loads(r.stdout)
+    out["cases"] = {name: dict(result, input=case) for (name, case), result in zip(cases.items(), out["cases"])}
+    return out
+
+
+def matrix(a):
+    return np.asarray(a).reshape(4, 4).T
 
 
 def test_environment_leaves_transparent_pixels_for_quest_passthrough(elements):
     assert elements["env"] == {"background": None, "alpha": 0, "restoredBackground": "opaque", "restoredAlpha": 1}
 
 
-def test_corner_image_keeps_small_size_and_follows_the_head(elements):
-    assert elements["corner"] == pytest.approx({"width": 0.384, "height": 0.24, "x": 3.48, "y": 1.38, "z": -1})
+@pytest.mark.parametrize("name", ["corner", "centered", "moving"])
+def test_camera_uses_true_viewer_pose_and_preserves_readable_size(elements, name):
+    result = elements["cases"][name]
+    c = result["input"]
+    pose = np.diag([c["height"] * c["aspect"], c["height"], 1, 1])
+    pose[:3, 3] = [*c["props"]["position"][:2], -1]
+    assert np.allclose(matrix(result["matrix"]), matrix(c["expected_head"]) @ pose)
+    assert result["visible"] and not result["culled"] and result["layer"] == 1
 
 
-def test_immersive_image_covers_asymmetric_eye_viewports_without_stretching(elements):
-    for key in ("immersive", "leftAsym", "inline"):
-        image = elements[key]
-        assert image["width"] / image["height"] == pytest.approx(1.6)
-        assert image["height"] >= 2.2    # full vertical frustum, including asymmetric offset
-        assert image["width"] >= 2 * (0.032 + 1.15 / 0.8)  # horizontal frustum + eye offset
-    assert elements["world"] == pytest.approx({"width": 0.384, "height": 0.24, "x": 1, "y": 2, "z": 3})
-    assert elements["pair"]["width"] == elements["pair"]["firstWidth"]
-    assert elements["pair"]["width"] >= 2 * (0.032 + 1 / 0.6)  # both images fit the larger eye FOV
+@pytest.mark.parametrize("name", ["corner", "centered", "moving", "canted", "narrow", "wide", "portrait", "inline"])
+def test_entire_camera_rectangle_fits_both_eye_frusta_with_margin(elements, name):
+    result = elements["cases"][name]
+    c, image = result["input"], matrix(result["matrix"])
+    corners = np.array([[x, y, 0, 1] for x in (-0.5, 0.5) for y in (-0.5, 0.5)]).T
+    for eye in c["eyes"]:
+        clip = matrix(eye["projection"]) @ np.linalg.inv(matrix(eye["world"])) @ image @ corners
+        assert np.all(clip[3] > 0)
+        ndc = clip[:3] / clip[3]
+        assert np.max(np.abs(ndc[:2])) <= 0.82 + 1e-9  # 9% of viewport on every side
+        assert np.max(np.abs(ndc[2])) <= 1
+    h, w = np.linalg.norm(image[:3, 1]), np.linalg.norm(image[:3, 0])
+    assert 0 < h <= c["height"] + 1e-9
+    assert w / h == pytest.approx(c["aspect"])
+    assert result["matrix"] == pytest.approx(result["first"])  # same window in both eye draw calls
+    local = np.linalg.inv(matrix(c["expected_head"])) @ image
+    assert -1e-9 <= local[0, 3] <= c["props"]["position"][0] + 1e-9
+    assert c["props"]["position"][1] - 1e-9 <= local[1, 3] <= 1e-9
+    if name == "narrow":
+        assert h == pytest.approx(c["height"])  # pull inward before reducing readable size
+        assert local[0, 3] < c["props"]["position"][0]
+
+
+def test_midpoint_fallback_and_world_panel_do_not_follow_stereo_culling_camera(elements):
+    result = elements["cases"]["fallback"]
+    c = result["input"]
+    expected = matrix(c["expected_head"])
+    expected[2, 3] += 0.015  # fallback uses actual eye midpoint if runtime viewer pose is unavailable
+    pose = np.diag([c["height"] * c["aspect"], c["height"], 1, 1])
+    pose[:3, 3] = [0.40, -0.24, -1]
+    assert np.allclose(matrix(result["matrix"]), expected @ pose)
+    world = elements["cases"]["world"]
+    assert matrix(world["matrix"])[:3, 3] == pytest.approx([1, 2, 3])
+    assert world["layer"] == 0 and world["culled"]
+
+
+def test_stereo_layers_share_identical_window_and_inline_hides_only_right_image(elements):
+    cases = elements["cases"]
+    assert cases["right"]["matrix"] == pytest.approx(cases["corner"]["matrix"])
+    assert cases["right"]["layer"] == 2 and cases["right"]["visible"]
+    assert cases["inline"]["layer"] == 0 and cases["inline"]["visible"]
+    assert cases["inline_right"]["layer"] == 0 and not cases["inline_right"]["visible"]
+
+
+def test_optional_immersive_covers_both_eye_viewports_without_stretching(elements):
+    result = elements["cases"]["immersive"]
+    c, image = result["input"], matrix(result["matrix"])
+    assert np.linalg.norm(image[:3, 0]) / np.linalg.norm(image[:3, 1]) == pytest.approx(c["aspect"])
+    for eye in c["eyes"]:
+        # Intersect rays through every viewport corner with the head-locked image plane.
+        inverse = np.linalg.inv(matrix(eye["projection"]) @ np.linalg.inv(matrix(eye["world"])) @ image)
+        for x in (-1, 1):
+            for y in (-1, 1):
+                a, b = inverse @ [x, y, -1, 1], inverse @ [x, y, 1, 1]
+                a, b = a[:3] / a[3], b[:3] / b[3]
+                point = a + (b - a) * (-a[2] / (b[2] - a[2]))
+                assert max(abs(point[:2])) <= 0.5 + 1e-9
+    assert result["matrix"] == pytest.approx(result["first"])

@@ -232,14 +232,14 @@ EGO_DISTANCE_M = 1.0
 # -2.0 deg (the window at 1 m allows 3.6 deg of uncrossed disparity before the eyes would have to diverge; at 2 m it
 # was 1.8). Immersive shows the full disparity, so it converges farther for the floor to stay fusable.
 CONVERGE_M = {"ego": 1.0, "immersive": 1.5, "corner": 1.0}
-CORNER_POSITION = (0.48, -0.22, 0.0)   # head frame, lower right; leaves the centre free for the room
-CORNER_HEIGHT_M = 0.24
+CORNER_POSITION = (0.40, -0.24, 0.0)   # preferred head-frame offset; client clamps inside both eye frusta
+CORNER_HEIGHT_M = 0.28
 
 
 def view_plane(mode, aspect, vfov_deg=70.0, ego_height=0.45):
     """Head-locked image plane for the robot camera: (distanceToCamera, height).
     immersive: the camera FOV is the minimum size; the client expands it to cover the headset viewport;
-    corner: a small overlay (position supplied separately); ego: a centered window, 25 deg tall by default.
+    corner: a small overlay (client contains it in both eyes); ego: a centered window, 25 deg tall by default.
     Both small views leave the transparent AR background visible around the image."""
     if mode == "immersive":
         d = 1.0

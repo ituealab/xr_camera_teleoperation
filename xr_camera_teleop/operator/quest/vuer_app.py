@@ -221,8 +221,11 @@ ELEMENTS_JS = """<script>/* xr_camera_teleop operator/quest/vuer_app.py: %(image
         new THREE.Quaternion().setFromEuler(new THREE.Euler(head ? 0 : rx, head ? 0 : ry, head ? 0 : rz)),
         new THREE.Vector3(height * aspect, height, 1)), [head, x, y, z, rx, ry, rz, distanceToCamera, height, aspect]);
       const fitted = React.useMemo(() => new THREE.Matrix4(), []);
+      const headWorld = React.useMemo(() => new THREE.Matrix4(), []);
       const eyeOffset = React.useMemo(() => new THREE.Vector3(), []);
       const headInverse = React.useMemo(() => new THREE.Matrix4(), []);
+      const clip = React.useMemo(() => new THREE.Matrix4(), []);
+      const bounds = React.useMemo(() => [], []);
       React.useLayoutEffect(() => {
         const m = mesh.current;
         m.matrixAutoUpdate = false;
@@ -231,29 +234,80 @@ ELEMENTS_JS = """<script>/* xr_camera_teleop operator/quest/vuer_app.py: %(image
         m.matrixWorld.copy(pose);
         m.onBeforeRender = head ? (renderer, scene, camera) => {
           const eyes = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera;
+          const views = eyes.cameras || [camera];
+          // three's stereo ArrayCamera.matrixWorld is a shifted *culling* viewpoint, not the head pose.
+          // Recover the runtime viewer pose in the same world/rig frame as the actual eye cameras.
+          const xrFrame = renderer.xr.isPresenting && renderer.xr.getFrame();
+          const viewer = xrFrame && xrFrame.getViewerPose(renderer.xr.getReferenceSpace());
+          if (viewer) {
+            headWorld.fromArray(viewer.transform.matrix);
+            headInverse.copy(views[0].matrix).invert();
+            headWorld.premultiply(headInverse).premultiply(views[0].matrixWorld);
+          } else {
+            headWorld.copy(views[0].matrixWorld);
+            // Inline camera, or a runtime with no viewer pose: binocular midpoint, never the union camera.
+            if (views.length === 2) {
+              for (let i = 12; i < 15; i++)
+                headWorld.elements[i] = (views[0].matrixWorld.elements[i] + views[1].matrixWorld.elements[i]) / 2;
+            }
+          }
+          const d = distanceToCamera - z;
+          fitted.copy(pose);
           if (fit === 'cover') {
             // XR eye projections can be asymmetric. Cover both extreme edges at the plane's depth,
             // including eye separation, while preserving image aspect (the viewport crops the excess).
-            const d = distanceToCamera - z;
-            headInverse.copy(eyes.matrixWorld).invert();
+            headInverse.copy(headWorld).invert();
             let fullH = height;
-            for (const eye of eyes.cameras || [camera]) {
+            for (const eye of views) {
               const p = eye.projectionMatrix.elements;
               eyeOffset.setFromMatrixPosition(eye.matrixWorld).applyMatrix4(headInverse);
-              const halfW = Math.abs(eyeOffset.x - x) + d * (1 + Math.abs(p[8])) / Math.abs(p[0]);
-              const halfH = Math.abs(eyeOffset.y - y) + d * (1 + Math.abs(p[9])) / Math.abs(p[5]);
+              const halfW = Math.abs(eyeOffset.x - x) + (d + eyeOffset.z) * (1 + Math.abs(p[8])) / Math.abs(p[0]);
+              const halfH = Math.abs(eyeOffset.y - y) + (d + eyeOffset.z) * (1 + Math.abs(p[9])) / Math.abs(p[5]);
               fullH = Math.max(fullH, 2 * halfH, 2 * halfW / aspect);
             }
             // Both eye images get the same scale even if their runtime FOVs differ.
-            fitted.copy(pose);
             fitted.elements[0] = fullH * aspect;
             fitted.elements[5] = fullH;
-            m.matrixWorld.multiplyMatrices(eyes.matrixWorld, fitted);
-          } else {
-            m.matrixWorld.multiplyMatrices(eyes.matrixWorld, pose);
+          } else if (fit === 'contain') {
+            // Intersect BOTH eye frusta at z=-d, including asymmetric projections, eye separation and cant.
+            // Each clip half-plane A*x+B*y+C>=0 contains the whole image rectangle iff its centre has
+            // slack >= h/2*(abs(A)*aspect+abs(B)). Use a 9%% viewport inset per edge for comfortable reading.
+            bounds.length = 0;
+            let fullH = height;
+            for (const eye of views) {
+              headInverse.copy(eye.matrixWorld).invert();
+              clip.multiplyMatrices(eye.projectionMatrix, headInverse).multiply(headWorld);
+              const e = clip.elements;
+              for (let row = 0; row < 3; row++) {
+                const limit = row < 2 ? 0.82 : 1;  // near/far clipping also applies, without a comfort inset
+                for (const sign of [-1, 1]) {
+                  const a = limit * e[3] + sign * e[row];
+                  const b = limit * e[7] + sign * e[4 + row];
+                  const c = limit * (e[15] - d * e[11]) + sign * (e[12 + row] - d * e[8 + row]);
+                  bounds.push(a, b, c);
+                  const span = Math.abs(a) * aspect + Math.abs(b);
+                  if (span > 1e-9) fullH = Math.min(fullH, 2 * c / span);
+                  else if (c < 0) fullH = 0;
+                }
+              }
+            }
+            fullH = Math.max(0, fullH);
+            // Keep the requested size whenever possible; pull the corner toward the centre before clipping.
+            // One shared placement/scale for both image meshes preserves the stereo window and disparity.
+            let t = 1;
+            for (let i = 0; i < bounds.length; i += 3) {
+              const a = bounds[i], b = bounds[i + 1], c = bounds[i + 2], delta = a * x + b * y;
+              if (delta < -1e-9)
+                t = Math.min(t, Math.max(0, (c - fullH / 2 * (Math.abs(a) * aspect + Math.abs(b))) / -delta));
+            }
+            fitted.elements[0] = fullH * aspect;
+            fitted.elements[5] = fullH;
+            fitted.elements[12] = t * x;
+            fitted.elements[13] = t * y;
           }
+          m.matrixWorld.multiplyMatrices(headWorld, fitted);
         } : () => {};
-      }, [head, pose, fit, aspect, height, distanceToCamera, x, y, z, fitted, eyeOffset, headInverse]);
+      }, [head, pose, fit, aspect, height, distanceToCamera, x, y, z, fitted, headWorld, eyeOffset, headInverse, clip, bounds]);
       FIBER.useFrame(() => {
         const m = mesh.current, xr = gl.xr.isPresenting;
         m.layers.set(xr && head && typeof layers === 'number' ? layers : 0);
