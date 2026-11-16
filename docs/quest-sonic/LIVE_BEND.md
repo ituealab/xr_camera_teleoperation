@@ -201,6 +201,13 @@ tracker cannot promise a fixed-foot return from every such stance. The live path
 retains the validated reference. Total displacement including the deliberate pre-bend turn is
 reported separately from drift measured at bend entry.
 
+The following measurements describe the **former index target** used in these saved binary runs.
+The current clamp-aware replacement and its remaining geometric limitation are documented in
+[Dex3 controller grasps](DEX3_GRASPS.md#geometry-and-motion). It requests −1.05 rad and is reproducible by
+the software clamp, but still leaves a **29.24 mm** tip gap on both hands; middle remains **4.00 mm**.
+This has been validated with private kinematics only, without restarting the live deployment. The archived
+binary runs below have not been rerun, and passing requested-target tracking would not prove fingertip contact.
+
 The existing executable hard-clamps **Dex3 thumb_0 >= -1.05 rad** in
 `include/dex3_hands.hpp`, despite the hardware-zero convention's wider range.
 The new index-pinch target requests **-1.4917 rad**, so exact index pinch cannot
@@ -220,7 +227,8 @@ The tool deliberately keeps `requested_hand_targets_passed=false` and overall
 `passed=false`/exit 1 for that limitation. `motion_passed` and
 `near_floor_passed` report the independent body acceptance. It does not silently
 change the new grasp poses or bypass SONIC with competing hand DDS publishers.
-Correcting the executable's hardware thumb limits is separate deployment work.
+The former index request has since been replaced as described above. A close index pinch still requires
+verified physical limits/zeros and a justified deployment change; the current work does not change the binary.
 
 The binary also has no streamed-motion sender-death watchdog: a hard-killed node
 leaves its last finite reference window, then holds its endpoint. Head freshness

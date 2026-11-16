@@ -12,7 +12,8 @@ Per side:
                      fingers, sim/dex3.py), so closing only flexes the thumb forward between the curling fingers,
                      never sweeps it sideways into them (with the old rest thumb_0 = 0 it did); no self-collision
                      anywhere along the close in the sim.
-                     Side grip opposes thumb + index; B/Y opposes thumb + middle (the user's two "index" fingers).
+                     Side grip approaches thumb + index (29.24 mm remains under the deployment clamp);
+                     B/Y opposes thumb + middle (4 mm). These are the user's two "index" fingers.
                      Both fingertips move together. Trigger + pinch keeps the unselected finger closed; releasing
                      a pinch returns to the current trigger target. B/Y wins over grip when both are held.
   otherwise, by the arm's HandMode (arms.py):
@@ -48,11 +49,12 @@ class HandsParams:
                    (-1.10, 0.70, 0.0, 0.0, 0.0, 0.0, 0.0))
     closed: tuple = ((-1.10, 0.69, 1.54, -1.25, -1.45, -1.25, -1.45),   # (left, right): a trigger held fully
                      (-1.10, -0.69, -1.54, 1.25, 1.45, 1.25, 1.45))
-    # Solved with MuJoCo FK, tools/dex3_grasps.py --fit: selected tip at wrist-local
-    # (0.140, -0.060, +/-0.0285) m on the left (right mirrors y), thumb 4 mm behind it.
-    # thumb_0 has the hardware -1.10 zero.
+    # tools/dex3_grasps.py --fit intersects model ranges with the actual SONIC clamp.
+    # Index is the closest reachable approach (29.24 mm tip gap / ~13.4 mm mesh gap),
+    # NOT fingertip contact. The deployment thumb_0 >= -1.05 prevents index opposition.
+    # Middle retains the 4 mm target at (0.140, -0.060, -0.0285) m, thumb 4 mm behind.
     # Canonical LEFT poses; right mirrors every joint except thumb_0. The unused finger is supplied by trigger.
-    index_pinch: tuple = (-1.491700, 0.648875, 0.777253, 0.0, 0.0, -0.431054, -1.569015)
+    index_pinch: tuple = (-1.050000, -0.654906, 1.745329, 0.0, 0.0, -1.570000, -0.838032)
     middle_pinch: tuple = (-0.708300, 0.648875, 0.777253, -0.431054, -1.569015, 0.0, 0.0)
     max_rate_rad_s: float = 8.0
     thumb_shaping: bool = True

@@ -24,6 +24,40 @@ from __future__ import annotations
 SIDES = ("left", "right")
 THUMB0_ZERO_OFFSET = 1.10        # rad: URDF/MJCF thumb_0 angle = real hand's thumb_0 angle + this (both hands)
 
+# The pinned SONIC executable's include/dex3_hands.hpp, NOT physical joint limits.
+# Keep separate from apply_hardware_zero: a software clamp does not change the mechanism.
+DEPLOY_MIN = {
+    "left": (-1.05, -0.724, 0.0, -1.57, -1.75, -1.57, -1.75),
+    "right": (-1.05, -1.05, -1.75, 0.0, 0.0, 0.0, 0.0),
+}
+DEPLOY_MAX = {
+    "left": (1.05, 1.05, 1.75, 0.0, 0.0, 0.0, 0.0),
+    "right": (1.05, 0.742, 0.0, 1.57, 1.75, 1.57, 1.75),
+}
+
+
+def deployment_target(side, q, max_close_ratio=1.0, current=None):
+    """Reproduce SONIC's directional limit, then optional state-relative 0.25 rad delta clamp.
+
+    Without current this is the steady command, not an integrated or measured hand pose.
+    Zero-ended limits do not reject wrong-sign requests in the actual C++ implementation.
+    """
+    import numpy as np
+
+    q = np.asarray(q, dtype=float)
+    if q.shape != (7,) or not np.isfinite(q).all() or not np.isfinite(max_close_ratio):
+        raise ValueError("expected seven finite Dex3 targets and a finite close ratio")
+    ratio = np.clip(max_close_ratio, 0.2, 1.0)
+    lo, hi = np.asarray(DEPLOY_MIN[side]), np.asarray(DEPLOY_MAX[side])
+    out = np.where((q > 0) & (hi > 0), np.minimum(q, ratio * hi), q)
+    out = np.where((q < 0) & (lo < 0), np.maximum(out, ratio * lo), out)
+    if current is not None:
+        current = np.asarray(current, dtype=float)
+        if current.shape != (7,) or not np.isfinite(current).all():
+            raise ValueError("expected seven finite measured Dex3 positions")
+        out = current + np.clip(out - current, -0.25, 0.25)
+    return out
+
 
 def thumb0_joint(side: str) -> str:
     return f"{side}_hand_thumb_0_joint"

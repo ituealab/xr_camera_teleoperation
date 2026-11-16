@@ -9,9 +9,9 @@ blue, middle green, and thumb orange, so the model names are unambiguous.
 |---|---|
 | None | Open |
 | Trigger | Full close, with the existing analog strength |
-| Side grip | Thumb and index approach each other; middle stays open |
+| Side grip | Closest reachable thumb/index approach (29.24 mm tip gap); middle stays open |
 | B (right) / Y (left) | Thumb and middle approach each other; index stays open |
-| Trigger + side grip | Index pinch, middle follows trigger and stays closed at full trigger |
+| Trigger + side grip | Index approach, middle follows trigger and stays closed at full trigger |
 | Trigger + B/Y | Middle pinch, index follows trigger and stays closed at full trigger |
 | Side grip + B/Y | Middle pinch: B/Y has fixed priority |
 | Trigger + side grip + B/Y | Middle pinch, index follows trigger |
@@ -49,18 +49,44 @@ left/right joints shows the same thumb opposition sign (`thumb_0`, hinge axis +y
 mirrored. `sim/dex3.py` supplies the existing hardware thumb zero offset of −1.10 radians. Using URDF thumb
 angles without that correction would send the thumb toward the wrong finger.
 
-The upstream SONIC G1/Dex3 model is used for independent left/right MuJoCo IK. The selected fingertip target is
-`(0.140, -0.060, ±0.0285)` metres in the left wrist frame; the right mirrors y. Index uses +z, middle −z.
-The thumb reaches 4 mm behind that target. The URDF tip offsets are 50 mm along distal thumb −y/+y and 50 mm
-along distal finger +x. Both thumb and selected finger move: approximately 139 mm and 99 mm respectively from
-open. Each final pinch has a **4 mm tip-frame separation**, with about **0.6 mm collision-surface clearance**.
-These are empty-hand kinematic targets, not a claim of measured hardware contact or grasp force.
+The upstream SONIC G1/Dex3 model is used for independent left/right MuJoCo IK. Solves intersect its hardware-zero
+joint ranges with the **actual deployment clamp** from `include/dex3_hands.hpp`, including `thumb_0 >= -1.05`.
+The model's wider thumb range is retained: changing software limits does not verify physical limits or zeros.
+The tool applies the executable's directional close-ratio clamp before every measurement and gallery image.
+Its default close ratio is **1.0**; reducing SONIC's ratio can make even the middle target unreachable.
+
+Middle pinch retains a selected tip target of `(0.140, -0.060, -0.0285)` metres in the left wrist frame;
+the right mirrors y. The thumb reaches 4 mm behind it. Both tips move, about 140 mm and 99 mm from open.
+The final **4.00 mm tip separation** has **0.60 / 0.62 mm** collision-surface clearance (left/right).
+The URDF tip offsets are 50 mm along distal thumb −y/+y and 50 mm along distal finger +x.
+
+**Index fingertip contact remains unavailable with this binary and zero convention.** The old target requested
+`thumb_0=-1.4917`: its advertised 4 mm gap became **32.27 mm** after the actual binary clamp. The replacement
+is a bounded least-squares minimum of actual tip separation: **29.24 mm** on both hands, with **13.36 / 13.53 mm**
+mesh clearance. All seven requested pinch targets now survive the clamp. This is an index approach for a wider
+opening, not a successful small-object pinch. It has not been tested with objects. Middle pinch remains the
+available close fingertip pairing. No button-to-finger swap hides the missing index opposition.
+Nonadjacent palm/thumb/finger mesh pairs are also checked: the index pose's minimum clearance is **6.03 mm**
+on each hand. Directly joined bodies are excluded from that additional check.
+
+The limitation is geometric, independent of optimizer convergence. Index tips remain at wrist z=+28.5 mm;
+their minimum x is at least 69.24 mm. The thumb's opposition axis is at x=67 mm. Allowed model/deployment
+opposition angles are 0.05 through 1.0472 rad, so distance to any thumb flexion plane is at least **16.19 mm**:
+`min_theta((69.24-67)*sin(theta) + 28.5*cos(theta))`. This conservative bound rules out 4 mm;
+29.24 mm is the best numerical result found, not a certified global optimum. The two physical hands give the
+same bound and tip gap, although their collision meshes differ slightly.
+
+These are empty-hand kinematics, not measured deployment motion, physical contact, grasp force, or pickup.
+The pinned binary's SHA-256 was checked as
+`d194e7fec2b3393c3a9954abf119493da2c8b9372655ab8fbec8effabb014ddf`.
+The source's clamp tables are regression-checked; no new binary/DDS trial or physical zero calibration was run.
 
 A straight interpolation from fist to pinch intersects the finger meshes. Grasp changes therefore retract the
 thumb's flexion, align its opposition and the finger joints, and then flex the thumb toward the selected finger.
 Each stage follows a straight path with a shared per-joint speed limit (8 rad/s by default). Changing buttons
 during a transition restarts from the current output. The unselected finger follows the trigger rather than
-opening as part of the thumb retraction. The full-close pose and open pose retain their previous targets.
+opening as part of the thumb retraction. The full-close pose and open pose retain their previous targets;
+their `thumb_0=-1.10` is shown at the binary's effective −1.05 (a 0.05 rad clamp).
 
 ## Repeatable offscreen validation
 
@@ -73,16 +99,22 @@ MUJOCO_GL=egl data/sonic-sim-venv/bin/python -m xr_camera_teleop.tools.dex3_gras
 # Re-solve the two pinches independently on both physical hands (requires scipy).
 data/sonic-sim-venv/bin/python -m xr_camera_teleop.tools.dex3_grasps --fit
 
+# Stored-target acceptance, without rendering. Intentionally exits 1: index cannot meet 4.1 mm.
+data/sonic-sim-venv/bin/python -m xr_camera_teleop.tools.dex3_grasps --check
+
 # Geometry, controller release/chords, symmetry, gestures, integration, and menu access.
 MUJOCO_GL=egl data/xr-env/bin/python -m pytest -q \
   xr_camera_teleop/tests/test_controller_grasp_geometry.py \
+  xr_camera_teleop/tests/test_dex3_deployment_limits.py \
+  xr_camera_teleop/tests/test_sim_dex3.py \
   xr_camera_teleop/tests/test_fullbody_hands.py \
   xr_camera_teleop/tests/test_fullbody_gestures.py \
   xr_camera_teleop/tests/test_fullbody_quest_source.py \
   xr_camera_teleop/tests/test_quest_ui.py
 ```
 
-`--out-dir` changes the gallery directory; `--config` reads different hand parameters. The default output is
+`--out-dir` changes the gallery directory; `--config` reads different hand parameters. `--max-close-ratio`
+matches the executable's setting (default 1.0). The default output is
 `data/sim/dex3-grasps/`, with both physical hands in each PNG:
 
 - `open.png`
@@ -94,7 +126,12 @@ MUJOCO_GL=egl data/xr-env/bin/python -m pytest -q \
 - `both_pinches.png`
 - `full_close_both_pinches.png`
 
-`metrics.json` contains joint targets, wrist-local tip positions, fingertip distances and mesh clearances.
+`metrics.json` contains requested and clamped joint targets, clamp deltas, wrist-local tip positions, fingertip
+distances, mesh clearances and explicit acceptance. `--check` requires both hands' index and middle gaps to be
+at most 4.1 mm, nonpenetrating meshes, and no request clipping. Thus middle passes, index fails and overall
+`passed=false`, even though the new index commands are reachable. Passing regression tests verifies this
+limitation is reported correctly; it does not establish successful index contact.
 Tests check all 64 two-hand grasp-button chords for safety conflicts, all 64 transitions on each hand for thumb
-penetration, interrupted transitions with analog triggers, release behavior, joint ranges and geometric symmetry.
+penetration after deployment clamping, interrupted transitions with analog triggers, release behavior, joint ranges
+and geometric symmetry. They also preserve the former clipped-target failure and the analytical separation bound.
 Mesh distances are queried explicitly because upstream collision exclusions can hide hand self-intersections.
