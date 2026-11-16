@@ -25,7 +25,7 @@ from typing import Sequence
 import numpy as np
 
 HEADER_SIZE = 1280
-_DTYPES = {"f32": "<f4", "i32": "<i4", "u8": "u1"}
+_DTYPES = {"f32": "<f4", "i32": "<i4", "i64": "<i8", "u8": "u1"}
 
 
 class LocomotionMode(IntEnum):
@@ -76,6 +76,41 @@ def pack(topic: str, fields: Sequence[tuple[str, str, Sequence[float] | float | 
 
 def command(start: bool = False, stop: bool = False, planner: bool = True) -> bytes:
     return pack("command", [("start", "u8", int(start)), ("stop", "u8", int(stop)), ("planner", "u8", int(planner))])
+
+
+def pose(joint_pos, joint_vel, body_quat_w, frame_index, *, left_hand_joints, right_hand_joints) -> bytes:
+    """Version-1 streamed reference. Body joints use IsaacLab order, quaternions wxyz.
+
+    Frames are 50 Hz, including a future window for SONIC's ten-frame/step-five encoder.
+    Finger targets remain independent of the body reference. No VR fields are sent:
+    those would select a different encoder input and replace the validated joint bend.
+    """
+    positions = np.asarray(joint_pos)
+    n = len(positions)
+    expected = (("joint_pos", "f32", positions, (n, 29)),
+                ("joint_vel", "f32", joint_vel, (n, 29)),
+                ("body_quat_w", "f32", body_quat_w, (n, 4)),
+                ("frame_index", "i64", frame_index, (n,)),
+                ("catch_up", "u8", [0], (1,)),
+                ("left_hand_joints", "f32", left_hand_joints, (7,)),
+                ("right_hand_joints", "f32", right_hand_joints, (7,)))
+    fields, buffers = [], []
+    if n < 2:
+        raise ValueError("pose needs at least two reference frames")
+    for name, dtype, value, shape in expected:
+        a = np.asarray(value, dtype=_DTYPES[dtype])
+        if a.shape != shape or not np.all(np.isfinite(a)):
+            raise ValueError(f"{name}: expected finite {shape}, got {a.shape}")
+        fields.append({"name": name, "dtype": dtype, "shape": list(shape)})
+        buffers.append(a.tobytes())
+    if not np.all(np.diff(np.asarray(frame_index)) == 1):
+        raise ValueError("frame_index must advance at 50 Hz with unit stride")
+    if not np.allclose(np.linalg.norm(body_quat_w, axis=1), 1., atol=1e-4):
+        raise ValueError("body_quat_w must contain unit quaternions")
+    header = json.dumps({"v": 1, "endian": "le", "count": n, "fields": fields}, separators=(",", ":")).encode()
+    if len(header) > HEADER_SIZE:
+        raise ValueError("pose header too large")
+    return b"pose" + header.ljust(HEADER_SIZE, b"\0") + b"".join(buffers)
 
 
 def planner(mode: int, movement: Sequence[float], facing: Sequence[float], speed: float = -1.0, height: float = -1.0,

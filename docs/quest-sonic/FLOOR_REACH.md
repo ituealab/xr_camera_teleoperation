@@ -1,4 +1,10 @@
-# Forward floor reach: implemented simulation backend, live SONIC limitation
+# Forward floor reach: reference experiments and SONIC follow-up
+
+**Live integration update:** [LIVE_BEND.md](LIVE_BEND.md) documents the default
+SONIC-only streamed-motion path, actual deployment-binary/DDS42/MuJoCo evidence
+at the live 5 ms timestep, and the existing executable's index-pinch limitation.
+The older full-depth and custom-controller experiments below remain historical
+context; no custom torque controller is selected by the live node.
 
 The independent MuJoCo demo bends forward through the hips, keeps both feet on the ground,
 brings both Dex3 hands to within millimetres of the floor, holds, and returns to standing.

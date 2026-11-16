@@ -27,8 +27,8 @@ Crouch, a discrete stationary squat (D7): drop corrected for lean, dh = (ref_z -
   SQUAT  -> RISING  dh < exit_m, the stick deflected, or crouching disabled: legs IDLE for rise_s (SONIC needs ~1.3 s
                     to stand up, P1; the source cannot see the pelvis), then STAND. A new crouch may start meanwhile.
   Deep forward bends enter BEND, never automatic kneeling. `floor_bend` is a slow 0..1
-  request for the independent floor-reach whole-body backend. The SONIC planner fallback
-  remains a squat: its height/VR interface cannot prescribe pelvis pitch. See FLOOR_REACH.md.
+  request mapped by NodeCore to the SONIC streamed joint reference at 75% amplitude.
+  Ordinary vertical squats continue through the SONIC locomotion planner. See LIVE_BEND.md.
 """
 from __future__ import annotations
 
@@ -117,8 +117,8 @@ class PostureOut:
     roll: float
     drop: float                     # dh (m)
     crouch: Crouch
-    height: Optional[float]         # SONIC fallback squat height
-    floor_bend: float = 0.0         # own whole-body backend request; NOT a SONIC pelvis command
+    height: Optional[float]         # SONIC planner squat height (ordinary vertical squats)
+    floor_bend: float = 0.0         # NodeCore -> SONIC streamed joint reference, capped at 75% amplitude
 
     @property
     def walk_blocked(self) -> bool:

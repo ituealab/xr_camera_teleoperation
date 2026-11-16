@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import numpy as np
 from pathlib import Path
 
 from xr_camera_teleop.fullbody.node import NodeCore, make_source, tick_record
@@ -24,7 +25,7 @@ from xr_camera_teleop.fullbody.types import Event, OperatorData
 from xr_camera_teleop.fullbody.xr_frame import from_dict as xr_frame_from_dict
 from xr_camera_teleop.sonic.lifecycle import SonicObservation
 
-COMPARED = ("settings", "input", "state", "phase", "sonic", "planner", "commands", "notes")
+COMPARED = ("settings", "input", "state", "phase", "sonic", "planner", "commands", "notes", "motion", "planner_mode")
 
 
 def _compat(key: str, recorded):
@@ -46,7 +47,9 @@ def replay(run_dir: Path, max_reports: int = 10) -> dict:
             obs = SonicObservation(**r["obs"])
             node_events = tuple(Event(e) for e in r["node_events"])
             ui = tuple(action_from_dict(d) for d in r.get("ui", ()))        # runs before P5 have no panel
-            got = tick_record(core.step(r["t"], OperatorData(frame, ui=ui), obs, node_events), r["i"], obs,
+            body_q = r.get("reference_body_q")
+            body_q = None if body_q is None else np.frombuffer(body_q, dtype="<f8").copy()
+            got = tick_record(core.step(r["t"], OperatorData(frame, ui=ui), obs, node_events, body_q=body_q), r["i"], obs,
                               node_events)
             diff = [k for k in COMPARED if k in r and got[k] != _compat(k, r[k])]
             ticks += 1

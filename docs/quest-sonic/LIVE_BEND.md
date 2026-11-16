@@ -1,0 +1,209 @@
+# Live head bend through SONIC
+
+`fullbody.node --source quest` now maps the real QuestSource's `floor_bend` request
+to the existing SONIC executable's **version-1 streamed motion**. The normal
+launcher needs no alternate backend switch. All body control remains SONIC's
+pinned encoder/decoder and ordinary motor output. No inverse-dynamics controller,
+custom whole-body torque backend, root wrench, or simulator qpos assignment is
+part of this live path.
+
+`sonic/bend.py` uses the collision-aware reference from `FLOOR_REACH.md`, capped
+at the validated **75% amplitude**. `assets/sonic/floor_bend_v1.npz` is a 13 KB
+repository-managed reference, independent of ignored `data/` run artifacts.
+Runtime needs numpy, not MuJoCo, scipy, ONNX Runtime or a new robot-side controller.
+
+## Transport and transitions
+
+The node refreshes `command {planner:false}` and `pose` on its existing publisher.
+The pose header is version 1, with `joint_pos`/`joint_vel` shaped `[51,29]` in
+**IsaacLab order**, `body_quat_w [51,4]` in wxyz, consecutive int64 `frame_index`,
+and `catch_up=false`. Its one-second future window serves SONIC's ten-frame,
+step-five reference encoder. Both seven-joint Dex3 targets appear in every pose.
+VR fields are absent during streaming, preserving the validated joint reference.
+
+The handover blends measured body joints into the reference's standing endpoint
+over 1.5 seconds. Reference amplitude changes at at most 0.15/s with bounded
+acceleration. Recovery reaches
+standing, settles for two seconds, then restores
+`planner=true`. Walking stays blocked during that recovery. The binary recaptures
+actual robot heading on each mode switch; subsequent planner vectors are rebased
+to the new stance, so returning to planner mode does not replay the old turn.
+
+Only ACTIVE, live, ready input can request a bend. During the bounded
+`head_hold`, amplitude and all predicted future bend frames freeze; independently
+fresh hands can still move. A full head timeout, pause or disengage latches a
+standing recovery. Auto-resume while the operator is still bent cannot reverse
+that recovery: return upright once before requesting another bend. Until the operator
+rises, the recovered planner holds standing with VR off, avoiding reintroducing
+old bent torso/low-wrist targets against the standing legs. Finger controls remain
+independent. Explicit STOP preempts streaming and sends SONIC's normal stop
+command while retaining the current binary mode. Changing to planner mode during
+STOP triggers an upstream planner initialization wait before damping; the node
+therefore keeps `planner=false` throughout STOPPING when stopping from a bend.
+Graceful node shutdown
+waits for the standing recovery before exiting; allow roughly 12 seconds from
+the deepest bend. A second termination signal retains the immediate-exit escape.
+
+Tracked wrists retain a small translation adjustment around the tested reach:
+15 mm per side, damped through reference Jacobians, at most 0.05 rad per joint
+and 0.08 rad per arm. Torso, leg reference and wrist orientations remain those of
+the validated bend. This is a bounded reaching posture, not arbitrary low-wrist
+or wrist-orientation tracking. Finger targets remain independent and unchanged.
+
+## Reproduce on sol_ozellik
+
+The acceptance tool refuses an already-running simulation or deploy executable,
+because different ZMQ ports cannot isolate the executable's compiled DDS domain.
+Stop the user-facing simulation first. It uses **DDS42 only**, private ports
+15556/15557, a private flat scene, and no live-runtime discovery file, cameras,
+Quest receiver or viewer. It terminates only its own child executable.
+
+```bash
+MUJOCO_GL=egl data/sonic-sim-venv/bin/python -u \
+  -m xr_camera_teleop.tools.sonic_bend_deploy \
+  --out data/floor-reach/deploy-sonic-075
+
+# Turn before bending, then verify planner walking resumes in that stance:
+MUJOCO_GL=egl data/sonic-sim-venv/bin/python -u \
+  -m xr_camera_teleop.tools.sonic_bend_deploy --turn \
+  --out data/floor-reach/deploy-sonic-075-turn
+
+# Repeat independently for a 4-second head dropout or explicit operator pause:
+MUJOCO_GL=egl data/sonic-sim-venv/bin/python -u \
+  -m xr_camera_teleop.tools.sonic_bend_deploy --scenario dropout \
+  --out data/floor-reach/deploy-sonic-075-dropout
+MUJOCO_GL=egl data/sonic-sim-venv/bin/python -u \
+  -m xr_camera_teleop.tools.sonic_bend_deploy --scenario pause \
+  --out data/floor-reach/deploy-sonic-075-pause
+
+# Verify explicit STOP from the held bend reaches normal DDS damping:
+MUJOCO_GL=egl data/sonic-sim-venv/bin/python -u \
+  -m xr_camera_teleop.tools.sonic_bend_deploy --scenario stop \
+  --out data/floor-reach/deploy-sonic-live-stop
+```
+
+Default physics timestep is the live **0.005 s**, not the offline demo's 0.002 s.
+`--dt .002` is available for comparison. Each run records actual integrated qpos,
+qvel, controls, contact metrics, requested/DDS finger targets, wrist offsets and
+headings in `trajectory.npz`, plus executable logs and dynamic hold/return PNGs.
+`--video` renders those saved dynamic states after the physical run.
+
+The exact user-facing commands remain:
+
+```bash
+data/sonic-sim-venv/bin/python -m xr_camera_teleop.sim.run_sonic_sim
+data/sonic-sim-venv/bin/python -m xr_camera_teleop.sonic.run_deploy --respawn
+data/xr-env/bin/python -m xr_camera_teleop.fullbody.node --source quest
+```
+
+The parent owns final network/Quest setup and the user-facing launch. Do not run
+the acceptance tool beside those DDS42 processes. On actual hardware the node
+uses the existing robot deploy configuration and protocol; these measurements
+establish simulation behavior only, not hardware readiness or object pickup.
+
+## Measured deployment evidence and hand limitation
+
+The final default-path binary run at 5 ms is
+`data/floor-reach/deploy-sonic-live-cycle/metrics.json`: median hand clearance
+**12.69 / 13.41 cm**, p95 **12.95 / 13.68 cm**, minimum foot loads **161.2 / 178.1 N**,
+minimum COM support margin **3.60 cm**, maximum hold speed **0.00943 m/s**.
+There were no falls, other body-floor contacts, hand support forces, gantry forces
+after release or timing backlog resets. Foot displacement from bend entry before
+the walking test was **3.75 cm**. It returned to a **0.783 m** standing pelvis and
+walked **0.899 m** after the planner handover. Both `near_floor_passed` and
+`motion_passed` are true. The separate first binary run reproduced **13.21 /
+13.68 cm** median clearance and **0.872 m** resumed walking.
+
+The final independent runs use `data/floor-reach/deploy-sonic-live-<case>/`:
+
+| Case | Median hand clearance L/R | Maximum foot drift from bend entry | Body acceptance |
+| --- | --- | --- | --- |
+| cycle | 12.69 / 13.41 cm | 3.75 cm | passed, planner walking resumed |
+| dropout | 12.55 / 13.22 cm | 4.17 cm | passed, standing recovery |
+| pause | 13.16 / 13.50 cm | 4.29 cm | passed, standing recovery |
+
+During the four-second head dropout, the bounded head-hold interval changed bend
+amplitude by exactly **0**, while independently fresh finger targets changed by
+**1.349 rad**. After the one-second head timeout, standing recovery completed and
+was not reversed by auto-resume. The explicit pause trial likewise remained at
+zero bend after resume until the operator returned upright. Every run had zero
+falls and a settled planner standing return. Overall `passed` remains false for
+the existing executable's index-pinch limit described below.
+
+The independent explicit-STOP run is
+`data/floor-reach/deploy-sonic-live-stop-confirm/metrics.json`: from the held
+75% bend, the actual DDS command reached **kp=0, kd=8, feedforward torque=0** on
+all 29 body motors in **0.050 s**. The executable exited normally in **0.570 s**,
+with no planner-mode switch or initialization timeout. This STOP-specific test
+passed. STOP is the existing damping shutdown; pause/disengage performs the
+standing recovery.
+
+The turned-stance test opts out of the default heading lock. The run in
+`data/floor-reach/deploy-sonic-075-turn-confirm/metrics.json` held about
+**12.76 / 12.18 cm**, p95 **13.08 / 13.71 cm**, returned within **0.0025 rad**
+of its held heading, and resumed walking **0.845 m**. Its maximum displacement
+from bend entry was **12.73 cm**, exceeding the 10 cm full-cycle foot-drift
+criterion: `near_floor_passed=false` and `motion_passed=false` for that case.
+The held bend remained supported; the extra balancing step occurred during the
+standing return. Turning in place changes the feet's stance, and this learned
+tracker cannot promise a fixed-foot return from every such stance. The live path
+retains the validated reference. Total displacement including the deliberate pre-bend turn is
+reported separately from drift measured at bend entry.
+
+The existing executable hard-clamps **Dex3 thumb_0 >= -1.05 rad** in
+`include/dex3_hands.hpp`, despite the hardware-zero convention's wider range.
+The new index-pinch target requests **-1.4917 rad**, so exact index pinch cannot
+be reproduced by this immutable executable. The target is retained on the wire;
+measured thumb error is about **0.44 rad**. Middle pinch, full close and release
+track within about **0.07 rad**. In the turned run, actual hands track the
+executable's clamped DDS targets within **0.071 rad** for all four controls.
+
+Clearance depends on the finger pose: the final default run measured about
+**12.8 / 13.5 cm** during the clamped index command and **14.8 / 14.8 cm**
+during middle pinch. Full close retracts the fingertips and raises the lowest
+hand geometry to **17.6 / 19.0 cm** while both feet remain loaded. The 10–15 cm
+acceptance describes the open-hand approach; this run does not establish a
+closed-fist grasp at that height or successful object pickup.
+
+The tool deliberately keeps `requested_hand_targets_passed=false` and overall
+`passed=false`/exit 1 for that limitation. `motion_passed` and
+`near_floor_passed` report the independent body acceptance. It does not silently
+change the new grasp poses or bypass SONIC with competing hand DDS publishers.
+Correcting the executable's hardware thumb limits is separate deployment work.
+
+The binary also has no streamed-motion sender-death watchdog: a hard-killed node
+leaves its last finite reference window, then holds its endpoint. Head freshness
+and graceful pause/shutdown are handled by the live node; hard-kill recovery must
+remain an explicit operator action with this executable.
+
+## Regenerate and test
+
+```bash
+# Re-solve the same collision-aware kinematic reference from immutable upstream MJCF:
+MUJOCO_GL=egl data/sonic-sim-venv/bin/python \
+  -m xr_camera_teleop.tools.generate_sonic_bend
+
+# Or extract the exact reference used in the validated 75% policy experiment:
+data/sonic-sim-venv/bin/python -m xr_camera_teleop.tools.generate_sonic_bend \
+  --reference data/floor-reach/demo/reference.npy
+
+data/xr-env/bin/python -m pytest -q \
+  xr_camera_teleop/tests/test_sonic_bend.py \
+  xr_camera_teleop/tests/test_sonic_protocol.py \
+  xr_camera_teleop/tests/test_fullbody_node.py \
+  xr_camera_teleop/tests/test_fullbody_head_dropout.py \
+  xr_camera_teleop/tests/test_fullbody_quest_source.py \
+  xr_camera_teleop/tests/test_fullbody_supervisor.py \
+  xr_camera_teleop/tests/test_fullbody_posture.py \
+  xr_camera_teleop/tests/test_fullbody_arms.py \
+  xr_camera_teleop/tests/test_sonic_adapter.py \
+  xr_camera_teleop/tests/test_sonic_assets.py
+```
+
+The asset records source commit, joint names, limits and reference SHA-256. A
+fresh solve reproduced every stored array exactly in the pinned environment.
+The related node/source/posture/arm/protocol/reference/asset suite passed 131 tests.
+The generator solves kinematics only. It never installs or invokes the independent
+inverse-dynamics torque controller. Replay now records and checks SHA-256 of the
+exact stream wire bytes, frame indices and the measured-joint handover seed as
+well as planner messages, avoiding redundant one-second windows in every log tick.
