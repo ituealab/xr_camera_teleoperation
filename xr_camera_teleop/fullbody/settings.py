@@ -16,7 +16,7 @@ from enum import Enum
 @dataclass(frozen=True)
 class Knob:
     """How the panel shows one setting. Bool knobs have lo/hi/step None."""
-    label: str                    # Turkish, as shown in the headset
+    label: str                    # English, as shown in the headset
     page: str                     # "hareket" | "eller"
     lo: float | None = None
     hi: float | None = None
@@ -27,7 +27,7 @@ class Knob:
 class OperatorSettings:
     speed_scale: float = 1.0      # stick → planner speed multiplier (1.0 = configured max walk speed)
     stick_deadzone: float = 0.15  # radial thumbstick dead zone
-    heading_lock: bool = False    # True: head yaw no longer turns the robot (PLAN §5 heading lock)
+    heading_lock: bool = True     # True: head yaw no longer turns the robot; opt in by disabling the lock
     crouch_enabled: bool = True   # head-height crouch → SONIC squat (PLAN §5 crouch)
     lean_gain: float = 1.0        # head-position lean → torso pitch/roll gain (0 = torso stays upright)
     arm_tracking: bool = True     # HANDS mode mirrors tracked hands; False keeps both arms parked
@@ -61,15 +61,15 @@ class OperatorSettings:
 
 
 KNOBS: dict[str, Knob] = {
-    "speed_scale": Knob("Hız", "hareket", 0.3, 1.0, 0.1),
-    "stick_deadzone": Knob("Stick ölü bölge", "hareket", 0.05, 0.35, 0.05),
-    "heading_lock": Knob("Yön kilidi", "hareket"),
-    "crouch_enabled": Knob("Çömelme", "hareket"),
-    "lean_gain": Knob("Eğilme kazancı", "hareket", 0.0, 1.5, 0.1),
-    "arm_tracking": Knob("Kol takibi", "eller"),
-    "fingers": Knob("Parmaklar", "eller"),
-    "step_walk": Knob("Adımla yürüme", "eller"),
-    "controller_arms": Knob("Kumandayla kol", "eller"),
+    "speed_scale": Knob("Speed", "hareket", 0.3, 1.0, 0.1),
+    "stick_deadzone": Knob("Stick dead zone", "hareket", 0.05, 0.35, 0.05),
+    "heading_lock": Knob("Heading lock", "hareket"),
+    "crouch_enabled": Knob("Crouching", "hareket"),
+    "lean_gain": Knob("Lean gain", "hareket", 0.0, 1.5, 0.1),
+    "arm_tracking": Knob("Arm tracking", "eller"),
+    "fingers": Knob("Fingers", "eller"),
+    "step_walk": Knob("Walk with steps", "eller"),
+    "controller_arms": Knob("Controller arms", "eller"),
 }
 assert set(KNOBS) == {f.name for f in fields(OperatorSettings)}
 

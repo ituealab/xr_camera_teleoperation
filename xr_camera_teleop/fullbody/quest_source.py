@@ -3,7 +3,9 @@
 The operator side of the node for the headset. It owns everything that depends on the input device; what comes out
 is robot-level (`fullbody/types.py`):
 
-    live     connected and the head sample fresh (sample time `t`, not receive time)
+    live     connected, with a head sample within head_timeout_s (sample time `t`, not receive time).
+             A briefly invalid head is tolerated only with an independently fresh hand/controller. Head references
+             freeze sooner, at head_reference_timeout_s; only fresh arms/fingers continue against those references.
     ready    calibrated for the current headset session and recenter epoch (`Calibration.matches`)
     events   controller gestures (gestures.py) and headset panel actions (`OperatorData.ui`):
                START / STOP / PAUSE / RESUME as they are; CALIBRATE (panel) and A/X held 1 s (controller): calibrate
@@ -37,7 +39,7 @@ from typing import Optional
 
 import numpy as np
 
-from xr_camera_teleop.fullbody.arms import Arms, ArmsParams
+from xr_camera_teleop.fullbody.arms import Arms, ArmsParams, HandMode
 from xr_camera_teleop.fullbody.calibration import (Calibration, CalibrationError, CalibrationParams,
                                                    CalibrationWindow)
 from xr_camera_teleop.fullbody.frames import yaw_of
@@ -46,10 +48,10 @@ from xr_camera_teleop.fullbody.hands import FingerTargets, HandsParams
 from xr_camera_teleop.fullbody.heading import Heading, HeadingParams
 from xr_camera_teleop.fullbody.locomotion import Locomotion, LocomotionParams, turn_rate
 from xr_camera_teleop.fullbody.operator_mode import ModeParams, ModeSelector, OperatorMode
-from xr_camera_teleop.fullbody.posture import Crouch, Posture, PostureParams
+from xr_camera_teleop.fullbody.posture import Crouch, Posture, PostureOut, PostureParams
 from xr_camera_teleop.fullbody.settings import OperatorSettings, UiKind
 from xr_camera_teleop.fullbody.stepping import Stepping, SteppingParams
-from xr_camera_teleop.fullbody.types import (Event, Intent, OperatorData, OperatorInput,
+from xr_camera_teleop.fullbody.types import (BaseCmd, Event, Intent, OperatorData, OperatorInput,
                                              SourceResult, State)
 from xr_camera_teleop.fullbody.xr_frame import SIDES, XRFrame
 
@@ -63,7 +65,8 @@ _SECTIONS = {"calibration": CalibrationParams, "gestures": GestureParams, "mode"
 
 @dataclass(frozen=True)
 class QuestParams:
-    head_timeout_s: float = 0.2          # PLAN §6: head older than this -> not live -> PAUSED
+    head_timeout_s: float = 1.0          # bounded dropout hold; older head -> not live even if hands keep streaming
+    head_reference_timeout_s: float = 0.2  # older/invalid head freezes base, heading, torso and shoulder references
     controller_timeout_s: float = 0.15   # PLAN §6: controller older than this -> not held (no walking, no buttons)
     hand_timeout_s: float = 0.25         # PLAN §5: hand older than this -> not tracked (arms.py holds, then parks)
     calibrate_window_s: float = 1.0      # calibrate on the frames of the last second
@@ -102,13 +105,17 @@ class QuestSource:
         self.arms = Arms(p.arms, p.hand_timeout_s)
         self.fingers = fingers or FingerTargets(p.hands)
         self.cal: Optional[Calibration] = None
-        self.locked = False
+        self.locked = OperatorSettings().heading_lock
         self._settings_lock: Optional[bool] = None
         self._cal_deadline: Optional[float] = None      # a calibration request is open until then
         self._cal_error: Optional[str] = None
         self._engage_until: Optional[float] = None      # an engage is pending until then
         self._start_sent = False
         self._out: dict = {}
+        self._post: Optional[PostureOut] = None        # last trustworthy torso / shoulder / stance target
+        self._head_gap = False
+        self._reference_time = 0.0                    # head mapping clock: stopped throughout a head gap
+        self._reference_tick: Optional[float] = None
 
     def describe(self) -> dict:
         return {"kind": "quest", "params": asdict(self.p)}
@@ -135,7 +142,19 @@ class QuestSource:
 
     def live(self, now: float, data: OperatorData) -> bool:
         f = data.frame
-        return f is not None and f.connected and f.head.stamp.fresh(now, self.p.head_timeout_s)
+        if f is None or not f.connected or f.head.T is None or f.head.stamp.seq == 0:
+            return False
+        if f.head.stamp.age(now) > self.p.head_timeout_s:
+            return False                             # fresh hands never mask a permanently lost head
+        return f.head.stamp.valid or any(
+            source.stamp.fresh(now, timeout)
+            for sources, timeout in ((f.controllers, self.p.controller_timeout_s),
+                                     (f.hands, self.p.hand_timeout_s))
+            for source in sources.values())
+
+    def _head_fresh(self, now: float, f: Optional[XRFrame]) -> bool:
+        return (f is not None and f.connected and f.head.T is not None
+                and f.head.stamp.fresh(now, self.p.head_reference_timeout_s))
 
     # ------------------------------------------------------------------ events
     def _request_calibration(self, now: float):
@@ -170,6 +189,8 @@ class QuestSource:
         self.posture.reset(cal)
         self.stepping.reset(self.posture.n0, self.posture.Ln, cal.h0)
         self.locomotion.reset()
+        self._post, self._head_gap = None, False
+        self._reference_time, self._reference_tick = now, now
         self._engage_until = now + self.p.engage_timeout_s
         self._start_sent = False
 
@@ -189,7 +210,7 @@ class QuestSource:
 
     def _events(self, now: float, data: OperatorData, state: State) -> list:
         events = []
-        for g in self.gestures.step(now, data.frame):
+        for g in self.gestures.step(now, data.frame if data.frame is not None and data.frame.connected else None):
             if g is Gesture.CALIBRATE:
                 self._request_calibration(now)
             elif g is Gesture.PAUSE_TOGGLE:
@@ -208,7 +229,7 @@ class QuestSource:
                 self._request_calibration(now)
             elif kind in _PANEL_EVENTS:
                 events.append(_PANEL_EVENTS[kind])        # SET (and MARK) are the node's
-        if Event.STOP in events:
+        if Event.STOP in events or Event.PAUSE in events:
             self._engage_until = self._cal_deadline = None
         return events
 
@@ -218,17 +239,29 @@ class QuestSource:
         new_frame = self.window.push(f)
         if self.cal is not None and (f is None or not self.cal.matches(f)):
             self.cal, self._engage_until = None, None    # new headset session or recenter: calibrate again
+            self._post, self._out = None, {}
         if s.heading_lock != self._settings_lock:
             self.locked = self._settings_lock = s.heading_lock
-        ctrls = {} if f is None else {k: c for k, c in f.controllers.items()
+        ctrls = {} if f is None or not f.connected else {k: c for k, c in f.controllers.items()
                                       if c.stamp.fresh(now, self.p.controller_timeout_s)}
         events = self._events(now, data, state)
-        self._attempt_calibration(now, new_frame)
-        events += self._engage_events(now, state)
-        mode = self.mode.step(now, f)
+        if any(UiKind(a.kind) is UiKind.SET and a.key == "heading_lock" for a in data.ui):
+            self.locked = self._settings_lock = s.heading_lock  # explicit panel SET wins even at the same value
+        head_fresh = self._head_fresh(now, f)
+        self._attempt_calibration(now, new_frame and head_fresh)
+        if head_fresh:
+            events += self._engage_events(now, state)
+        mode = self.mode.step(now, f if f is not None and f.connected else None)
         ready = self.cal is not None
-        intent = self._intent(now, f, s, mode, ctrls) if ready and f.head.T is not None else Intent()
-        return OperatorInput(live=self.live(now, data), ready=ready, events=tuple(events), intent=intent,
+        live = self.live(now, data)
+        intent = self._intent(now, f, s, mode, ctrls, head_fresh) if ready and live else Intent()
+        if not live:
+            self._head_gap = True
+            self._out.update(body_turning=False, stepping=False, op_walking=False)
+        self._reference_tick = now
+        self._out.update(head_fresh=head_fresh, head_hold=live and not head_fresh,
+                         head_age_s=None if f is None or f.head.stamp.seq == 0 else round(f.head.stamp.age(now), 4))
+        return OperatorInput(live=live, ready=ready, events=tuple(events), intent=intent,
                              status=self.status(now))
 
     @staticmethod
@@ -240,18 +273,43 @@ class QuestSource:
             return sticks["left"], float(sticks["right"][0])
         return (next(iter(sticks.values())), None) if sticks else (None, None)
 
-    def _intent(self, now: float, f: XRFrame, s: OperatorSettings, mode: OperatorMode, ctrls: dict) -> Intent:
+    def _reset_steps(self):
+        """Discard interrupted walking, keeping the stance and the diagnostic step count."""
+        count = self.stepping.steps
+        self.stepping.reset(self.stepping.stance, self.posture.Ln, self.cal.h0)
+        self.stepping.steps = count
+
+    def _intent(self, now: float, f: XRFrame, s: OperatorSettings, mode: OperatorMode, ctrls: dict,
+                head_fresh: bool) -> Intent:
+        if not head_fresh:
+            if not self._head_gap:
+                self._reset_steps()
+            self._head_gap = True
+            self.locomotion.reset()
+            if self._post is None:
+                return Intent()
+            # Hold a squat/kneel height, never a stale walking velocity. Do not advance posture/heading timers or
+            # bend ramps with an old head; wrists and fingers still use their own source freshness and limiters.
+            self._out.update(body_turning=False, stepping=False, op_walking=False)
+            return self._upper_intent(now, f, s, mode, ctrls, self._post, self._post.legs)
+        recovered = self._head_gap
+        if not recovered and self._reference_tick is not None:
+            self._reference_time += max(0.0, now - self._reference_tick)
+        self._head_gap = False
+        ref_now = self._reference_time
         locked = self.locked or self.posture.crouch is not Crouch.STAND
         walk_stick, turn_x = self._sticks(ctrls) if mode is OperatorMode.WALK else (None, None)
         loco = self.locomotion.step(walk_stick, s)
         turn = turn_rate(turn_x if self.posture.crouch is Crouch.STAND else None, s,
                          self.p.locomotion.turn_rate_deg_s)
-        h = self.heading.step(now, yaw_of(f.head.T), locked, walking=loco.deflected or self.stepping.walking,
+        h = self.heading.step(ref_now, yaw_of(f.head.T), locked, walking=loco.deflected or self.stepping.walking,
                               turn_rate=turn)
         follow = (mode is OperatorMode.HANDS and s.step_walk and self.posture.crouch is Crouch.STAND
                   and not loco.deflected)
-        steps = self.stepping.step(now, self.posture.neck(f.head.T), h.psi_body, follow)
-        post = self.posture.step(now, f.head.T, h.psi_body, h.waist_yaw,
+        steps = self.stepping.step(ref_now, self.posture.neck(f.head.T), h.psi_body, follow and not recovered)
+        if recovered:
+            self._reset_steps()                       # reacquired displacement must not replay an interrupted walk
+        post = self.posture.step(ref_now, f.head.T, h.psi_body, h.waist_yaw,
                                  loco.deflected or steps.walking or steps.moving, s, stance=steps.stance)
         if post.legs is not None:
             base = post.legs
@@ -259,13 +317,22 @@ class QuestSource:
             base = steps.base
         else:
             base = loco.base
-        arms = self.arms.step(now, f.hands, mode, post.shoulders, post.torso_lean, s,
-                              low=post.crouch is Crouch.BEND, controllers=ctrls)
-        hands = self.fingers.step(now, f.hands, arms.modes, s, ctrls)
-        self._out = {"hand_left": arms.modes["left"].value, "hand_right": arms.modes["right"].value,
-                     "crouch": post.crouch.value, "floor_bend": round(post.floor_bend, 4), "body_turning": h.turning,
+        self._post = post
+        self._out = {"crouch": post.crouch.value, "floor_bend": round(post.floor_bend, 4), "body_turning": h.turning,
                      "stepping": steps.walking, "steps": self.stepping.steps, "op_walking": steps.moving,
                      "lean_pitch_deg": round(float(np.degrees(post.pitch)), 1),
                      "lean_roll_deg": round(float(np.degrees(post.roll)), 1)}
-        return Intent(base=base, heading=h.heading, torso=post.torso, left_wrist=arms.left, right_wrist=arms.right,
+        return self._upper_intent(now, f, s, mode, ctrls, post, base, h.heading)
+
+    def _upper_intent(self, now: float, f: XRFrame, s: OperatorSettings, mode: OperatorMode, ctrls: dict,
+                      post: PostureOut, base: Optional[BaseCmd], heading: Optional[float] = None) -> Intent:
+        arms = self.arms.step(now, f.hands, mode, post.shoulders, post.torso_lean, s,
+                              low=post.crouch is Crouch.BEND, controllers=ctrls)
+        # An arm can HOLD its last controller pose, but a stale trigger/grip must release rather than retain its
+        # grasp for that arm's hold interval. Tracked-hand loss keeps its existing hold/park behavior.
+        finger_modes = {side: HandMode.CONTROLLER if mode is OperatorMode.WALK and side not in ctrls else arm_mode
+                        for side, arm_mode in arms.modes.items()}
+        hands = self.fingers.step(now, f.hands, finger_modes, s, ctrls)
+        self._out.update(hand_left=arms.modes["left"].value, hand_right=arms.modes["right"].value)
+        return Intent(base=base, heading=heading, torso=post.torso, left_wrist=arms.left, right_wrist=arms.right,
                       hands=hands)

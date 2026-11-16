@@ -21,7 +21,7 @@ node:
 operator_settings:
   speed_scale: 1.0               # x the configured maximum walk speed
   stick_deadzone: 0.15           # radial
-  heading_lock: true             # the robot does not turn with the head (right stick turns); panel: Yön kilidi
+  heading_lock: true             # Heading lock: off enables head-driven turning; the right stick always turns
   crouch_enabled: true
   lean_gain: 1.0
   arm_tracking: true
@@ -64,11 +64,12 @@ postures:
 # The headset operator mapping (fullbody/quest_source.py and its modules; docs/quest-sonic/P4_P6_P7_mapping.md).
 # Below `postures` so it can alias the torso neutral and the open hands (one definition each).
 quest:
-  # A sample is held (commands keep flowing with it) for this long: the robot PC2's Wi-Fi stalls up to ~0.6 s while
-  # it streams the camera (2026-11-13), and a 0.2 s timeout paused the robot on every stall.
-  head_timeout_s: 1.0            # head sample older than this: input not live -> PAUSED (PLAN §6)
-  controller_timeout_s: 1.0      # controller older than this: not held (no walking, no buttons)
-  hand_timeout_s: 1.0            # hand older than this: not tracked (the arm holds, then parks)
+  # Brief head glitches hold references while independently fresh arms/fingers remain usable. A complete stream
+  # freeze holds safely for at most 1 s, then PAUSED; publishing other sources cannot refresh the head's sample time.
+  head_timeout_s: 1.0            # maximum head sample age even with live hands/controllers -> PAUSED
+  head_reference_timeout_s: 0.2  # freeze base/heading/bend/shoulders sooner, without globally pausing fresh hands
+  controller_timeout_s: 0.15     # stale stick/buttons release promptly; never keep walking for the head hold interval
+  hand_timeout_s: 0.25          # a lost hand uses the arm's separate hold/park ramp
   calibrate_window_s: 1.0        # calibrate on the frames of the last second
   calibrate_timeout_s: 4.0       # retry that long after the request while the operator settles
   engage_timeout_s: 90.0         # engage after calibration waits this long for SONIC (a relaunch takes ~28 s)
