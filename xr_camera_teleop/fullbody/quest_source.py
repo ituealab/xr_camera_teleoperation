@@ -8,8 +8,8 @@ is robot-level (`fullbody/types.py`):
              freeze sooner, at head_reference_timeout_s; only fresh arms/fingers continue against those references.
     ready    automatic tracking reference available; missing frames retain it, recenter rebases it
     events   controller gestures (gestures.py) and headset panel actions (`OperatorData.ui`):
-               START / STOP / PAUSE / RESUME as they are; CALIBRATE (panel) and A/X held 1 s (controller): calibrate
-               automatically acquired tracking reference, without resetting standing height. START first if off,
+               START / STOP / PAUSE / RESUME as they are; CALIBRATE (panel) and A/X held 1 s (controller): recalibrate the current pose, then engage.
+               Automatic startup acquisition remains available without a prescribed gaze. START first if off,
                ENGAGE once standing, or PAUSE + ENGAGE while active. A/X short: PAUSE / RESUME. Chords toggle heading
                lock. Both grips + a trigger 0.5 s: PAUSE (a freeze, as the panel's Durdur). (A trigger alone closes that hand: hands.py.) SET is the
                node's (it hands the result in as settings).
@@ -63,6 +63,7 @@ _SECTIONS = {"calibration": CalibrationParams, "gestures": GestureParams, "mode"
 
 @dataclass(frozen=True)
 class QuestParams:
+    input_timeout_s: float = 1.0        # head-only frames after putting controllers/headset down cannot drive the body
     head_timeout_s: float = 1.0          # bounded dropout hold; older head -> not live even if hands keep streaming
     head_reference_timeout_s: float = 0.2  # older/invalid head freezes base, heading, torso and shoulder references
     controller_timeout_s: float = 0.15   # PLAN §6: controller older than this -> not held (no walking, no buttons)
@@ -114,6 +115,7 @@ class QuestSource:
         self._head_gap = False
         self._reference_time = 0.0                    # head mapping clock: stopped throughout a head gap
         self._last_head = None
+        self._last_input_seen = -np.inf
         self._reference_tick: Optional[float] = None
 
     def describe(self) -> dict:
@@ -143,6 +145,11 @@ class QuestSource:
         f = data.frame
         if f is None or not f.connected or f.head.T is None or f.head.stamp.seq == 0:
             return False
+        fresh_controls = any(v.stamp.fresh(now, timeout)
+            for sources, timeout in ((f.controllers, self.p.controller_timeout_s),
+                                     (f.hands, self.p.hand_timeout_s)) for v in sources.values())
+        if self.cal is not None and not fresh_controls and now - self._last_input_seen > self.p.input_timeout_s:
+            return False
         if f.head.stamp.age(now) > self.p.head_timeout_s:
             return False                             # fresh hands never mask a permanently lost head
         return f.head.stamp.valid or any(
@@ -158,11 +165,6 @@ class QuestSource:
 
     # ------------------------------------------------------------------ events
     def _request_calibration(self, now: float):
-        # Taking control must not redefine standing height while reaching down.
-        if self.cal is not None:
-            self._cal_error = None
-            self._engage_until, self._start_sent = now + self.p.engage_timeout_s, False
-            return
         self._cal_deadline = now + self.p.calibrate_timeout_s
         self._cal_error = None
 
@@ -173,7 +175,7 @@ class QuestSource:
             self._cal_deadline = max(self._cal_deadline, now)       # retry for as long as A/X is held
         if new_frame:
             try:
-                cal = self._reference_candidate()
+                cal = self._reference_candidate(settled=False)
             except CalibrationError as e:
                 self._cal_error = str(e)
             else:
@@ -194,7 +196,7 @@ class QuestSource:
                        max_tilt_rad=np.pi, max_pos_std_m=.15, max_yaw_std_rad=np.pi,
                        min_height_m=.4, max_height_m=2.5)
 
-    def _reference_candidate(self):
+    def _reference_candidate(self, settled=True):
         # A headset on the desk still emits head frames. Require actual hand/controller tracking,
         # and use only recent samples from that tracked interval (not the earlier desk height).
         frames = self.window.frames
@@ -205,7 +207,7 @@ class QuestSource:
             v.stamp.fresh(f.t_pub, timeout)
             for sources, timeout in ((f.controllers, self.p.controller_timeout_s),
                                      (f.hands, self.p.hand_timeout_s)) for v in sources.values())]
-        return calibrate(usable, replace(self._automatic_params(), max_pos_std_m=.025))
+        return calibrate(usable, replace(self._automatic_params(), max_pos_std_m=.025 if settled else .15))
 
     def _learn_higher_reference(self):
         # Learn a natural higher stance; never learn a crouch as the new zero.
@@ -251,6 +253,7 @@ class QuestSource:
     def _install(self, cal: Calibration, now: float):
         self.cal, self._cal_deadline, self._cal_error = cal, None, None
         self.heading.reset(cal.psi0)
+        self.arms.reanchor()
         self.posture.reset(cal)
         self.stepping.reset(self.posture.n0, self.posture.Ln, cal.h0)
         self.locomotion.reset()
@@ -306,6 +309,11 @@ class QuestSource:
             self.locked = self._settings_lock = s.heading_lock
         ctrls = {} if f is None or not f.connected else {k: c for k, c in f.controllers.items()
                                       if c.stamp.fresh(now, self.p.controller_timeout_s)}
+        input_times = [c.stamp.t for c in ctrls.values()]
+        if f is not None and f.connected:
+            input_times += [h.stamp.t for h in f.hands.values() if h.stamp.fresh(now,self.p.hand_timeout_s)]
+        if input_times:
+            self._last_input_seen = max(self._last_input_seen,max(input_times))
         events = self._events(now, data, state)
         if any(UiKind(a.kind) is UiKind.SET and a.key == "heading_lock" for a in data.ui):
             self.locked = self._settings_lock = s.heading_lock  # explicit panel SET wins even at the same value
@@ -338,6 +346,7 @@ class QuestSource:
             self._out.update(body_turning=False, stepping=False, op_walking=False)
         self._reference_tick = now
         self._out.update(head_fresh=head_fresh, head_hold=live and not head_fresh,
+                         controls_available=now-self._last_input_seen <= self.p.input_timeout_s,
                          head_age_s=None if f is None or f.head.stamp.seq == 0 else round(f.head.stamp.age(now), 4))
         return OperatorInput(live=live, ready=ready, events=tuple(events), intent=intent,
                              status=self.status(now))

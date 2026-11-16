@@ -215,7 +215,7 @@ def test_floor_demo_request_passes_through_actual_quest_source_and_node():
     assert "bend" in states and "kneel" not in states
     assert np.all(amount[(times >= 14) & (times < 19)] == 1.)
     assert amount[-1] == 0. and states[-1] == "stand"
-    assert np.max(np.abs(np.diff(amount))) <= P.floor_rate_s * DT + 1e-9
+    assert np.max(np.diff(amount)) <= P.floor_rate_s * DT + 1e-9
 
 
 @pytest.mark.parametrize("cfg", [dict(floor_rate_s=0.), dict(floor_hold_s=-1.),

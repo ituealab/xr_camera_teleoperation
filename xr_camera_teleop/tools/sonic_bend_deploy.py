@@ -46,6 +46,7 @@ def run(args):
     import mujoco
     from gear_sonic.utils.mujoco_sim.simulator_factory import SimulatorFactory
     from xr_camera_teleop.fullbody.hands import FingerTargets
+    from xr_camera_teleop.fullbody.frames import rotation_exp
     from xr_camera_teleop.fullbody.node import NodeCore, SonicLink, load_config
     from xr_camera_teleop.fullbody.quest_source import QuestParams, QuestSource
     from xr_camera_teleop.fullbody.settings import UiAction, UiKind
@@ -93,9 +94,11 @@ def run(args):
     frames = FrameBuilder(Body(neck_in_head=params.posture.neck_in_head, torso=.70))
     records, poses, velocities, controls, hand_errors, states = [], [], [], [], [], []
     requested_hands, commanded_hands, wrist_offsets, headings, head_holds = [], [], [], [], []
+    vr_echo_errors = []
     tick = robot = last_frame = None
     started = calibrated = False
     cycle_start = None
+    cycle_index = 0
     body_q = None
     begin = deadline = time.perf_counter()
     next_node = begin
@@ -168,7 +171,16 @@ def run(args):
                     print("[bend-test] active, gantry off; beginning head bend cycle", flush=True)
                     if args.turn:
                         ui.append(UiAction(UiKind.SET, "heading_lock", False, seq=3))
-                t = -1. if cycle_start is None else mono - cycle_start
+                total_t = -1. if cycle_start is None else mono-cycle_start
+                if total_t >= 60.*args.cycles:
+                    break
+                next_cycle = max(0,int(total_t/60.))
+                if next_cycle != cycle_index:
+                    cycle_index = next_cycle
+                    initial_feet = data.xpos[geo.feet].copy()
+                    bend_entry_feet = None
+                    print(f"[bend-test] cycle {cycle_index+1}/{args.cycles}",flush=True)
+                t = total_t if total_t < 0. else total_t % 60.
                 if t < 2.:
                     amount = 0.
                 elif t < 10.:
@@ -201,15 +213,16 @@ def run(args):
                             drop=(.65 if args.crouch else .35) * amount, pads=pads)
                 frame = frames.frame(now, pose)
                 frame = from_dict(to_dict(frame))
-                if args.arm_sweep and 18. <= t < 36.:
+                if args.arm_sweep and (18. <= t < 36. or 44. <= t < 51.):
                     # Independent reach translation at full bend, through the real QuestSource.
                     controllers = dict(frame.controllers)
                     for side, c in controllers.items():
                         T = c.T.copy()
                         phase = (t - 18.) * 2 * np.pi / 8.
-                        T[:3, 3] += [.10 * np.sin(phase),
-                                     .07 * np.cos(phase) * (1 if side == "left" else -1),
-                                     .05 * np.sin(phase)]
+                        T[:3, 3] += [args.arm_extent * np.sin(phase),
+                                     .7 * args.arm_extent * np.cos(phase) * (1 if side == "left" else -1),
+                                     .5 * args.arm_extent * np.sin(phase)]
+                        T[:3,:3] = T[:3,:3] @ rotation_exp([args.arm_rotation*np.sin(phase),0.,0.])
                         controllers[side] = replace(c, T=T)
                     frame = replace(frame, controllers=controllers)
                 if args.scenario == "dropout" and 26. <= t < 30.:
@@ -278,13 +291,13 @@ def run(args):
                     w, x, y, z = data.qpos[3:7]
                     headings.append([t, np.arctan2(2 * (w * z + x * y), 1 - 2 * (y*y + z*z)), tick.sup.cmd.facing])
                     if robot is not None:
+                        if t>=48.5 and tick.motion is None and "vr_position" in tick.planner:
+                            vr_echo_errors.append(float(np.max(np.abs(robot.vr_position-np.asarray(tick.planner["vr_position"])))))
                         errors = [np.max(np.abs(getattr(robot, s + "_hand_q") - getattr(tick.sup.cmd.hands, s)))
                                   for s in ("left", "right")]
                         hand_errors.append([t, *errors])
                     if 51. <= t < 54.:
                         walking_positions.append(data.qpos[:2].copy())
-                    if t >= 60.:
-                        break
                 elif mono - begin > 90.:
                     raise RuntimeError("timed out waiting for binary/QuestSource activation")
             deadline += args.dt
@@ -362,7 +375,12 @@ def run(args):
     metrics["requested_hand_targets_passed"] = bool(max(max(e) for e in grasp_errors.values()) < .2)
     metrics["upstream_index_pinch_thumb0_limit_rad"] = -1.05
     metrics["turn_before_bend"] = args.turn
+    metrics["vertical_crouch_input"] = args.crouch
+    metrics["arm_sweep_during_bend_and_return"] = args.arm_sweep
     metrics["wrist_joint_offset_max_rad"] = float(np.max(np.abs(wrist_offsets)))
+    metrics["vr_target_echo_median_error_m_after_return"] = float(np.median(vr_echo_errors)) if vr_echo_errors else None
+    metrics["vr_encoder_reenabled_after_return"] = (out / "deploy.log").read_text().count("[ZMQManager] VR 3-point control enabled") >= args.cycles+1
+    metrics["cycles_completed"] = args.cycles
     metrics["recovery_not_reversed"] = True
     if args.scenario in ("pause", "dropout"):
         recovery = a[(a[:, 0] >= (26.1 if args.scenario == "pause" else 27.1)) & (a[:, 0] < 44.), 1]
@@ -398,6 +416,44 @@ def run(args):
                                    and metrics["fresh_hand_target_change_during_head_hold_rad"] > .5))
                               and max(max(e) for e in grasp_command_errors.values()) < .2)
     metrics["passed"] = bool(metrics["motion_passed"] and metrics["requested_hand_targets_passed"])
+    if args.arm_sweep:
+        sweep_end = 36. if args.scenario == "cycle" else 26.
+        sweep = a[(a[:,0]>=18.) & (a[:,0]<sweep_end)]
+        positions = {"bent": [], "standing": []}
+        probe = mujoco.MjData(model)
+        for t,q in zip(a[::5,0], np.asarray(poses)[::5]):
+            segment = "bent" if 18. <= t < sweep_end else "standing" if 48. <= t < 51. else None
+            if segment is None:
+                continue
+            probe.qpos[:] = q
+            mujoco.mj_forward(model,probe)
+            pelvis=probe.body("pelvis")
+            positions[segment].append([(probe.body(s+"_wrist_yaw_link").xpos-pelvis.xpos) @ pelvis.xmat.reshape(3,3)
+                                       for s in ("left","right")])
+        metrics["wrist_xyz_span_m"] = {name: np.ptp(values,axis=0).tolist() for name,values in positions.items()}
+        metrics["arm_sweep_input_translation_m"] = args.arm_extent
+        metrics["arm_sweep_input_rotation_rad"] = args.arm_rotation
+        metrics["arm_sweep_support_margin_min_m"] = float(sweep[:,4].min())
+        metrics["arm_sweep_base_speed_max_m_s"] = float(sweep[:,10].max())
+        # Moving/raising a hand intentionally changes ground clearance; evaluate arm control separately
+        # from the static 10–15 cm reach objective. Retain the balance/contact/return criteria.
+        metrics["arm_control_passed"] = bool(
+            sweep[:,4].min() > .015 and sweep[:,5:7].min() > 20. and sweep[:,7].max() == 0.
+            and sweep[:,10].max() < .08 and max_bend_drift < .10 and max_joint_violation < .01
+            and max_penetration < .003 and metrics["nonfoot_nonhand_floor_contacts_max"] == 0
+            and metrics["final_pelvis_height_m"] > .70 and metrics["final_base_speed_max_m_s"] < .05
+            and metrics["standing_planner_return"] and not max_root_force and not metrics["band_after_release_max"]
+            and all(min(np.max(np.ptp(v,axis=0),axis=1)) > .03 for v in positions.values())
+            and max(max(e) for e in grasp_command_errors.values()) < .2
+            and metrics["vr_encoder_reenabled_after_return"]
+            and bool(vr_echo_errors) and np.median(vr_echo_errors) < .05
+            and metrics["recovery_not_reversed"]
+            and (args.scenario not in ("pause", "dropout") or metrics["supervisor_pause_observed"])
+            and (args.scenario != "dropout" or (metrics["head_hold_bend_change"] == 0.
+                and metrics["head_hold_observed"]
+                and metrics["fresh_hand_target_change_during_head_hold_rad"] > .5)))
+        metrics["passed"] = bool(metrics["arm_control_passed"] and metrics["requested_hand_targets_passed"])
+
     np.savez_compressed(out / "trajectory.npz", records=a, qpos=poses, qvel=velocities, ctrl=controls,
                         hand_errors=errors, supervisor_state=states, requested_hands=requested_hands,
                         dds_hand_commands=commanded_hands, wrist_joint_offsets=wrist_offsets, headings=headings,
@@ -423,8 +479,11 @@ def main():
     parser.add_argument("--port", type=int, default=15556)
     parser.add_argument("--out", type=Path, default=Path("data/floor-reach/deploy-sonic-075"))
     parser.add_argument("--scenario", choices=("cycle", "pause", "dropout", "stop"), default="cycle")
+    parser.add_argument("--cycles", type=int, default=1, choices=(1,2,3))
     parser.add_argument("--crouch", action="store_true")
     parser.add_argument("--arm-sweep", action="store_true")
+    parser.add_argument("--arm-extent", type=float, default=.10)
+    parser.add_argument("--arm-rotation", type=float, default=0.)
     parser.add_argument("--video", action="store_true")
     parser.add_argument("--turn", action="store_true", help="opt out of heading lock and turn before bending")
     return run(parser.parse_args())

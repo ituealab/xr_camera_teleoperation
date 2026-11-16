@@ -64,7 +64,7 @@ def render(model, data, path, title):
     renderer = mujoco.Renderer(model, height=720, width=960)
     try:
         camera = mujoco.MjvCamera()
-        camera.lookat[:] = [.05, 0., .53]
+        camera.lookat[:] = [data.qpos[0] + .05, data.qpos[1], .53]
         camera.distance, camera.azimuth, camera.elevation = 1.9, 125., -12.
         renderer.update_scene(data, camera=camera)
         im = Image.fromarray(renderer.render())
@@ -83,7 +83,7 @@ def render_video(model, trajectory, path):
     data = mujoco.MjData(model)
     renderer = mujoco.Renderer(model, height=540, width=720)
     camera = mujoco.MjvCamera()
-    camera.lookat[:] = [.05, 0., .53]
+    camera.lookat[:] = [data.qpos[0] + .05, data.qpos[1], .53]
     camera.distance, camera.azimuth, camera.elevation = 1.9, 125., -12.
     # Records are at 50 Hz; every second state yields a 25 fps replay.
     try:
@@ -94,6 +94,7 @@ def render_video(model, trajectory, path):
             for q in trajectory[::2]:
                 data.qpos[:] = q
                 mujoco.mj_forward(model, data)
+                camera.lookat[:2] = data.qpos[:2] + [.05, 0.]
                 renderer.update_scene(data, camera=camera)
                 encoder.stdin.write(renderer.render().tobytes())
             encoder.stdin.close()

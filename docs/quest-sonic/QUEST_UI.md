@@ -1,6 +1,11 @@
+**Current Take control behavior:** selecting it or holding A/X recalibrates the
+current pose, then engages. No forward-looking pose is required. Missing frames do
+not erase the reference. During standing recovery the status explains the limited
+arm workspace; fresh arms remain enabled after the body returns upright.
+
 Current startup: the reference is acquired automatically; no upright/forward-gaze
 calibration ritual is required. Hold A/X for one second or select **Take control**.
-This keeps the existing height reference when taking control while crouched.
+This recalibrates the current pose and height, then engages.
 Head lowering requests the forward SONIC bend. Brief missing frames keep the reference.
 
 # Quest operator interface

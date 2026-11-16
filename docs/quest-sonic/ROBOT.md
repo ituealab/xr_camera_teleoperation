@@ -40,16 +40,16 @@ Güncelleme: `cd ~/repos/xr_camera_teleoperation && git pull`. Robotta yerel de�
    - SONIC açılınca eklemler varsayılan duruşa gider.
    - **Bu terminalde `o` = acil durdurma.**
 4. **Terminal 2:** `quest`. Kamera, Quest sunucusu ve node açılır, sonunda adres yazılır.
-5. Quest: yer imini aç, Enter VR, panelden **Başlat**. Dik dur, ileri bak, **A'yı 1 sn tut** (kalibre et ve devral).
-   - **DURDUR** (panel) ya da A+B+X+Y'yi 0.5 s tutmak robotu o anki haliyle dondurur (duraklatma). SONIC çalışmaya devam eder.
-     Devam etmek için panelde **Devam** ya da A'ya kısa bas.
-   - Robot kafayla dönmez (Hareket sayfasında **Yön kilidi** açık; sağ stick döndürür). Kapatınca kafayla döner;
+5. Quest: yer imini aç, Pass-through, panelden **Start**. **Take control** seç veya **A/X’i 1 sn tut**: mevcut poz referans alınır ve kontrol devralınır. İleri bakma şartı yok.
+   - **PAUSE** (panel) ya da A+B+X+Y'yi 0.5 s tutmak robotu o anki haliyle dondurur (duraklatma). SONIC çalışmaya devam eder.
+     Devam etmek için panelde **Resume** ya da A'ya kısa bas.
+   - Robot kafayla dönmez (Hareket sayfasında **Heading lock** açık; sağ stick döndürür). Kapatınca kafayla döner;
      Aynı kontrolcüde A+B veya X+Y de aç/kapa yapar.
    - Tetik o eli kapatır; yan grip başparmak–işaret pinch'i, B/Y başparmak–orta pinch'i yapar. Tetik + pinch diğer
      parmağı kapalı tutar; iki pinch'te B/Y önceliklidir. Bırakınca açılır. [Kavramalar](DEX3_GRASPS.md).
      Parmak retarget'i robotta kapalı (`--no-finger-retarget`): elle kullanımda parmaklar açık durur; kontrolcü kavramaları çalışır.
 6. Bitiş:
-   - paneldeki **DURDUR** (robot donar)
+   - paneldeki **PAUSE** (robot donar)
    - `quest stop`
    - SONIC terminalinde Ctrl-C (SONIC'i sadece terminali kapatır; panel kapatmaz)
    - robot desteklenmiş haldeyken `developer exit`
@@ -60,7 +60,7 @@ Diğer komutlar: `quest status`, `quest logs`, `quest attach node|quest|camera`.
 
 - SONIC'i hiçbir şey kendiliğinden yeniden başlatmaz (sim'deki respawn robot profilinde yasak). Her başlatma operatörün komutudur.
 - **Açık soru, askıda test edilecek:** SONIC Ctrl-C ya da `o` ile kapandığında robot fiziksel olarak ne yapıyor? Sönümlemeye mi geçiyor, gevşeyip çöküyor mu? Bu öğrenilmeden askıyı gevşetme.
-- Kısa kopukluklarda son veri 1 sn tutulur, komutlar akmaya devam eder (yürüme dahil: en fazla 1 sn son stick değeriyle). Kafa verisi 1 sn'den eskiyse node PAUSED'a geçer, veri gelince 0.2 sn sonra devam eder. Bunu askıda bir kez dene: Quest'i çıkar.
+- Kafa verisi 0.2 sn eskidiğinde gövde/yürüme referansları donar; taze kol ve parmak verisi kısa kesintide çalışır. Kafa veya tüm el/kontrolcü verisi 1 sn kaybolursa node PAUSED olur; kalibrasyon korunur. Eğilme sırasında kesinti önce kontrollü ayağa dönüşü tamamlar. Donanım üzerinde toparlanma ayrıca doğrulanmalıdır.
 - Kamera varsayılanı 848x480@30 (~17 Mbit/s). 1280x800 (~40 Mbit/s) robotun USB Wi-Fi'ında (rtl8852bu) 0.5 sn'lik takılmalar yaptı ve Quest'in kafa verisi arkasında bekledi. Tam çözünürlük: `XR_CAMERA_MODE=1280x800@30 quest`.
 - Sıra: askıda (duruş, kollar, Dex3 aç/kapa, kamera, DURDUR), sonra askı gevşek (eğil, çömel, adım, dön), sonra serbest.
 

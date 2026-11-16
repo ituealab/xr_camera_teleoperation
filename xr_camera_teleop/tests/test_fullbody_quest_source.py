@@ -295,15 +295,16 @@ def test_missing_frame_preserves_reference_and_fresh_reacquisition():
     assert recovered.ready and recovered.live and src.cal is cal
 
 
-def test_crouched_take_control_keeps_standing_reference_and_fingers():
+def test_take_control_recalibrates_current_pose_and_keeps_fingers():
     sc = intro(Script()).ramp(1., 'lower', drop=.45).hold(3., 'low')
     sc.hold(2., 'closed', pads=controller_pads(trigger=True))
     sc.hold(2., 'open', pads=controller_pads())
     core, ticks = run(sc, ui={sc.segments[-2].t0: [UiAction(UiKind.CALIBRATE, seq=99)]})
     low = [t for t in ticks if t.t >= sc.segments[-2].t0]
     assert all(t.input.ready for t in low)
-    assert core.source.cal.h0 > 1.4
-    assert all(t.input.status['crouch'] == 'bend' for t in low)
+    assert core.source.cal.h0 < 1.4
+    assert low[-1].input.status['crouch'] == 'stand'
+    assert core.source.cal.t > sc.segments[-2].t0 - .1
     closed = ticks[int((sc.segments[-2].t1-.1)/DT)]
     assert np.linalg.norm(closed.sup.cmd.hands.left-ticks[-1].sup.cmd.hands.left) > .5
 
@@ -346,3 +347,16 @@ def test_low_initial_reference_learns_rise_then_allows_crouch():
     assert ticks[40].input.ready
     assert core.source.cal.h0 > 1.5
     assert ticks[-1].motion is not None and ticks[-1].input.status['neck_drop_m'] > .35
+
+
+def test_headset_only_after_putting_controllers_down_cannot_keep_bending():
+    sc = intro(Script()).hold(1.)
+    sc.hold(2., 'headset on desk', pads={}, hands={}, drop=.7)
+    sc.hold(2., 'reacquired', pads=controller_pads(), drop=0.)
+    core,ticks=run(sc)
+    lost_end=ticks[int((sc.segments[-2].t1-.1)/DT)]
+    assert lost_end.input.ready and not lost_end.input.live
+    assert lost_end.sup.state is State.PAUSED
+    assert not lost_end.input.status['controls_available']
+    assert ticks[-1].input.ready and ticks[-1].input.live
+    assert ticks[-1].sup.state is State.ACTIVE

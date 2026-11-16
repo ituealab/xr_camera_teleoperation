@@ -181,7 +181,9 @@ class NodeCore:
         if motion is not None:
             inp = replace(inp, status={**inp.status, "sonic_bend": self.bend.phase,
                                        "sonic_bend_amplitude": round(self.bend.amount, 4),
-                                       "sonic_bend_wrist_limit_m": .015})
+                                       "sonic_bend_wrist_limit_m": .22})
+        elif self.bend.restoring_arms:
+            inp = replace(inp, status={**inp.status, "sonic_bend": "restoring_arms"})
         elif self.bend.awaiting_upright:
             inp = replace(inp, status={**inp.status, "sonic_bend": "upright_required"})
         return Tick(now, tuple(data.ui), seen, inp, life, sup, fields, panel_notes, motion, body_q,
@@ -412,7 +414,7 @@ def run_meta(source: InputSource, cfg: dict, config_path: Path) -> dict:
             "config_sha256": hashlib.sha256(Path(config_path).read_bytes()).hexdigest(),
             "sonic_bend": {"reference": REFERENCE.name,
                            "reference_sha256": hashlib.sha256(REFERENCE.read_bytes()).hexdigest(),
-                           "max_amplitude": .75, "transport": "pose-v1", "wrist_translation_limit_m": .015}}
+                           "max_amplitude": .70, "transport": "pose-v1", "wrist_translation_limit_m": .22}}
     try:
         manifest = assets.for_deploy(cfg["sonic_deploy"])
         m = assets.load(manifest)

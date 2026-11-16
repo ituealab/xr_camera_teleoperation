@@ -36,11 +36,12 @@ launch() {
   tmux new-session -d -s "$PREFIX-$name" -c "$REPO" -x 200 -y 50 "bash -c $(printf '%q' "set -o pipefail; $cmd")"
 }
 stop_one() {
-  local name=$1 pid
+  local name=$1 pid timeout_s=10
+  [[ "$name" == node ]] && timeout_s=20
   running "$name" || return 0
   pid=$(tmux display-message -p -t "=$PREFIX-$name:" '#{pane_pid}')
   pkill -INT -P "$pid" 2>/dev/null || true
-  for ((i=0; i<10; i++)); do running "$name" || return 0; sleep 1; done
+  for ((i=0; i<timeout_s; i++)); do running "$name" || return 0; sleep 1; done
   tmux kill-session -t "=$PREFIX-$name"
 }
 wait_log() {   # wait_log name pattern seconds
@@ -88,10 +89,11 @@ start() {
   ((failed)) && exit 1
   cat <<EOF
 
-  Hazır. SONIC ayrı terminalde açık olmalı (sonic-quest).
-  1. Quest: $QUEST_URL adresini aç, Enter VR. Robotun kamerasını görürsün.
-  2. Panel için bir thumbstick'e bas: Başlat, sonra dik dur ve ileri bak, "Kalibre et ve devral" (ya da A'yı 1 sn tut).
-  3. Bitiş: paneldeki DURDUR (ya da iki grip + tetik). Kapat: quest stop, SONIC terminalinde Ctrl-C.
+  Ready. SONIC must be running separately (sonic-quest).
+  1. Quest: open $QUEST_URL and enter Pass-through to see the room behind the robot camera.
+  2. Open the panel: Start, then Take control (or hold A/X for 1 s) to calibrate the current pose and engage.
+  3. A/X tap or all four face buttons held 0.5 s pauses. The red panel PAUSE also pauses; SONIC remains running.
+     Shutdown: quest stop, then Ctrl-C in the SONIC terminal.
 
 EOF
 }

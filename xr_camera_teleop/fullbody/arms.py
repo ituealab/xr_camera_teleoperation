@@ -272,6 +272,13 @@ class Arms:
         self.hand_timeout_s = hand_timeout_s
         self.sides = {s: _Side(s, params) for s in SIDES}
 
+    def reanchor(self):
+        """Recalibrate the shoulder mapping without jumping the robot wrists."""
+        for st in self.sides.values():
+            st.filter.reset()
+            st.seq = None
+            st.ramp = _Ramp(st.out.copy(), self.p.track_s)
+
     def _source(self, now: float, side: str, hands: dict, controllers: dict, mode: OperatorMode,
                 settings: OperatorSettings):
         """(the tracking mode wanted or None, its fresh sample (stamp, wrist pose in F) or None)."""

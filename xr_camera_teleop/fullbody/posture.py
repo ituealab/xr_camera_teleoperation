@@ -226,7 +226,9 @@ class Posture:
         self._crouch(now, drop, stick_deflected, settings)
         goal = min(1.0, max(0.0, self._neck_drop / p.floor_full_drop_m)) if self.crouch is Crouch.BEND else 0.0
         step = p.floor_rate_s * dt
-        self.floor_bend += min(step, max(-step, goal - self.floor_bend))
+        # The SONIC stream already limits physical recovery. Do not queue a second
+        # multi-second source ramp after the operator has stood up.
+        self.floor_bend = self.floor_bend + min(step, max(-step, goal - self.floor_bend)) if goal > 0. else 0.
 
         R_lean = rot_y(self.pitch_cmd) @ rot_x(self.roll_cmd)
         torso_lean = pose(R_lean, p.torso_neutral)

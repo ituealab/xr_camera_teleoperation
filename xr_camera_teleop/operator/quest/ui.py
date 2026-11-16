@@ -74,7 +74,7 @@ CONTROLLER_MAP = (
     "Trigger + pinch: the other finger follows the trigger",
     "Grip + B/Y: middle pinch wins; B/Y needs A/X released",
     "A/X tap: pause / resume",
-    "A/X hold 1 s: take control",
+    "A/X hold 1 s: calibrate and take control",
     "A+B (right) / X+Y (left): toggle heading lock",
     "A+B+X+Y hold 0.5 s: pause; SONIC stays running",
     "Left stick click: menu · Right short click: camera view",
@@ -738,6 +738,12 @@ class Panel:
             segs.append((f"SONIC {SONIC_LABELS.get(st.sonic, st.sonic)}", "bad"))
         if st.state in ("standby", "paused") and not st.ready:
             segs.append(("Waiting for tracking", "warn"))
+        if st.operator.get("sonic_bend") == "recovering":
+            segs.append(("Returning upright · arm movement limited", "dim"))
+        elif st.operator.get("sonic_bend") == "restoring_arms":
+            segs.append(("Restoring arm tracking", "dim"))
+        elif st.operator.get("sonic_bend") == "upright_required":
+            segs.append(("Body held upright · arm tracking active", "warn"))
         if st.operator.get("head_hold") and st.live:
             segs.append(("Head pose held · arm inputs continue", "dim"))
         elif not st.live:
