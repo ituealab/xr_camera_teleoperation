@@ -38,7 +38,7 @@ The scene: the server replaces the client's built-in one on every connection (qu
   full render of the scene every frame. quest_scene holds only what the headset needs (plus whatever the server
   upserts later): no virtual camera, nothing that renders off-screen.
 
-What the headset draws for us: two small client components (ELEMENTS_JS), not Vuer's image and line elements.
+What the headset draws for us: small client components (ELEMENTS_JS), not Vuer's image and line elements.
   0.1.6's ImageBackground builds its plane with one vertex per image pixel (a 960x540 frame is a 518k-vertex mesh,
   drawn twice per eye because it is always transparent and double-sided); it and Image make a new texture (new GPU
   storage, never freed) for every picture they receive; Line rebuilds its geometry and compiles a shader program on
@@ -51,6 +51,7 @@ What the headset draws for us: two small client components (ELEMENTS_JS), not Vu
                lag; per-eye layers as ImageBackground (in VR layer 1 is the left eye, 2 the right; outside VR only
                the left image shows). frame "world": at a fixed pose (the panel).
     RAY_TAG    a pointer ray: one thin box, moved in place.
+    ENVIRONMENT_TAG clears to transparent so an immersive-ar session shows Quest passthrough around the overlays.
   Both report to the server what they have put on screen (SHOWN_EVENT): an image its `seq` once that picture is
   uploaded and drawn, a ray the client time of the controller sample it shows (`tSrc`), when it is drawn. The server
   keeps at most a frame or two of each picture in flight (operator/quest/flow.py) and reports both latencies.
@@ -67,6 +68,7 @@ VUER_VERSION = "0.1.6"
 RECONNECT_DIAL_MS = 1000
 IMAGE_TAG = "XrtImage"
 RAY_TAG = "XrtRay"
+ENVIRONMENT_TAG = "XrtEnvironment"
 SHOWN_EVENT = "XRT_SHOWN"
 
 # Wraps window.WebSocket for every socket the page opens (the Vuer client opens one: to its server). See above.
@@ -143,7 +145,8 @@ RECONNECT_JS = """<script>/* xr_camera_teleop operator/quest/vuer_app.py: reconn
 #              nearest sampling), seq (report SHOWN_EVENT with it once shown), crop ([u offset, u repeat]: the
 #              horizontal part of the image shown; stereo convergence);
 #              head: distanceToCamera (m), position (offset in the head frame, m), layers (1 left eye, 2 right,
-#              none: both); world: position (m), rotation (three.js XYZ Euler, rad).
+#              none: both), fit ("fixed" or "cover" the headset viewport, preserving aspect);
+#              world: position (m), rotation (three.js XYZ Euler, rad).
 #   RAY_TAG    points ([origin, end], m), color, width (m), tSrc (client time of its sample, ms: report SHOWN_EVENT).
 ELEMENTS_JS = """<script>/* xr_camera_teleop operator/quest/vuer_app.py: %(image)s, %(ray)s */
 (() => {
@@ -158,7 +161,19 @@ ELEMENTS_JS = """<script>/* xr_camera_teleop operator/quest/vuer_app.py: %(image
         value: { ...value, tShown: Date.now() } }), [uplink, key]);
     };
 
-    function Image({ _key, src, seq = null, aspect = 1, height = 1, frame = 'head', distanceToCamera = 1,
+    function Environment() {
+      const gl = FIBER.useThree((s) => s.gl), scene = FIBER.useThree((s) => s.scene);
+      React.useLayoutEffect(() => {
+        const background = scene.background, alpha = gl.getClearAlpha();
+        // Quest's compositor supplies the room in immersive-ar. No camera pixels are read by this app.
+        scene.background = null;
+        gl.setClearAlpha(0);
+        return () => { scene.background = background; gl.setClearAlpha(alpha); };
+      }, [gl, scene]);
+      return null;
+    }
+
+    function Image({ _key, src, seq = null, aspect = 1, height = 1, frame = 'head', distanceToCamera = 1, fit = 'fixed',
                      position = null, rotation = null, layers = null, interpolate = true, crop = null }) {
       const mesh = React.useRef(null);
       const gl = FIBER.useThree((s) => s.gl);
@@ -205,6 +220,9 @@ ELEMENTS_JS = """<script>/* xr_camera_teleop operator/quest/vuer_app.py: %(image
         new THREE.Vector3(x, y, head ? z - distanceToCamera : z),
         new THREE.Quaternion().setFromEuler(new THREE.Euler(head ? 0 : rx, head ? 0 : ry, head ? 0 : rz)),
         new THREE.Vector3(height * aspect, height, 1)), [head, x, y, z, rx, ry, rz, distanceToCamera, height, aspect]);
+      const fitted = React.useMemo(() => new THREE.Matrix4(), []);
+      const eyeOffset = React.useMemo(() => new THREE.Vector3(), []);
+      const headInverse = React.useMemo(() => new THREE.Matrix4(), []);
       React.useLayoutEffect(() => {
         const m = mesh.current;
         m.matrixAutoUpdate = false;
@@ -213,9 +231,29 @@ ELEMENTS_JS = """<script>/* xr_camera_teleop operator/quest/vuer_app.py: %(image
         m.matrixWorld.copy(pose);
         m.onBeforeRender = head ? (renderer, scene, camera) => {
           const eyes = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera;
-          m.matrixWorld.multiplyMatrices(eyes.matrixWorld, pose);
+          if (fit === 'cover') {
+            // XR eye projections can be asymmetric. Cover both extreme edges at the plane's depth,
+            // including eye separation, while preserving image aspect (the viewport crops the excess).
+            const d = distanceToCamera - z;
+            headInverse.copy(eyes.matrixWorld).invert();
+            let fullH = height;
+            for (const eye of eyes.cameras || [camera]) {
+              const p = eye.projectionMatrix.elements;
+              eyeOffset.setFromMatrixPosition(eye.matrixWorld).applyMatrix4(headInverse);
+              const halfW = Math.abs(eyeOffset.x - x) + d * (1 + Math.abs(p[8])) / Math.abs(p[0]);
+              const halfH = Math.abs(eyeOffset.y - y) + d * (1 + Math.abs(p[9])) / Math.abs(p[5]);
+              fullH = Math.max(fullH, 2 * halfH, 2 * halfW / aspect);
+            }
+            // Both eye images get the same scale even if their runtime FOVs differ.
+            fitted.copy(pose);
+            fitted.elements[0] = fullH * aspect;
+            fitted.elements[5] = fullH;
+            m.matrixWorld.multiplyMatrices(eyes.matrixWorld, fitted);
+          } else {
+            m.matrixWorld.multiplyMatrices(eyes.matrixWorld, pose);
+          }
         } : () => {};
-      }, [head, pose]);
+      }, [head, pose, fit, aspect, height, distanceToCamera, x, y, z, fitted, eyeOffset, headInverse]);
       FIBER.useFrame(() => {
         const m = mesh.current, xr = gl.xr.isPresenting;
         m.layers.set(xr && head && typeof layers === 'number' ? layers : 0);
@@ -246,6 +284,7 @@ ELEMENTS_JS = """<script>/* xr_camera_teleop operator/quest/vuer_app.py: %(image
 
     VUER.CONTRIB_COMPONENT_LIST['%(image)s'] = Image;
     VUER.CONTRIB_COMPONENT_LIST['%(ray)s'] = Ray;
+    VUER.CONTRIB_COMPONENT_LIST['%(environment)s'] = Environment;
   }
   const run = () => { try { install(); } catch (e) { console.error('xr_camera_teleop elements not installed', e); } };
   if (window.FIBER) { run(); return; }
@@ -257,7 +296,7 @@ ELEMENTS_JS = """<script>/* xr_camera_teleop operator/quest/vuer_app.py: %(image
     },
   });
 })();
-</script>""" % {"image": IMAGE_TAG, "ray": RAY_TAG, "shown": SHOWN_EVENT}
+</script>""" % {"image": IMAGE_TAG, "ray": RAY_TAG, "shown": SHOWN_EVENT, "environment": ENVIRONMENT_TAG}
 
 
 def with_scripts(index_html: str) -> str:
@@ -289,7 +328,7 @@ def quest_scene(*bg_children):
     """The whole scene for a headset session, replacing the client's built-in one (see above): session.set @ it."""
     from vuer.schemas import Scene
 
-    return Scene(bgChildren=list(bg_children))
+    return Scene(bgChildren=[_element(ENVIRONMENT_TAG)(key="quest-environment"), *bg_children])
 
 
 def make_vuer_app(port: int, cert: str, key: str, workspace: Path):

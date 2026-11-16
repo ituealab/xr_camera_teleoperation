@@ -1,8 +1,8 @@
 """Pixels of the headset panel and status strip: `PanelPicture` / `StripPicture` (operator/quest/ui.py) -> JPEG.
 
 One job: draw. What is on the panel, where, and in which state is ui.py's; the server upserts the JPEG as a
-world-locked Vuer `Image` (panel) or a head-locked image (strip, vuer_app.head_image). Drawing on the server with a TrueType
-font keeps the Turkish labels exact in the headset (Vuer's text elements would need a font download on the Quest).
+world-locked image (panel) or a head-locked image (strip, vuer_app.image_plane). Drawing on the server with a TrueType
+font keeps labels readable without a font download on the Quest.
 
 The panel image maps 1:1 onto the panel rectangle: PX_PER_M pixels per metre, origin top left, y down, the same
 coordinates as ui.py's layout. At the panel's 0.45 m that is about the Quest 3S's display resolution.
@@ -105,13 +105,13 @@ def render_panel(pic: PanelPicture, width_m: float, height_m: float) -> bytes:
             continue
         if len(lines) == 2 and box[3] - box[1] < 110:      # knob row: label left, value right
             h = box[3] - box[1]
-            f = font(int(h * 0.5))
+            f = _fit(d, lines[0], box[2] - box[0] - 100, int(h * 0.5), bold=False)
             d.text((box[0], (box[1] + box[3]) / 2), lines[0], font=f, anchor="lm", fill=TEXT)
-            tone = {"AÇIK": "ok", "KAPALI": "dim"}.get(lines[1], "warn")
+            tone = {"ON": "ok", "OFF": "dim"}.get(lines[1], "warn")
             d.text((box[2] - 8, (box[1] + box[3]) / 2), lines[1], font=font(int(h * 0.5), True), anchor="rm",
                    fill=TONES[tone])
             continue
-        size = 30
+        size = min(30, max(12, int((box[3] - box[1]) / (len(lines) * 1.3))))
         step = int(size * 1.3)
         n_fit = max(1, (box[3] - box[1]) // step)
         for k, line in enumerate(lines[:n_fit]):

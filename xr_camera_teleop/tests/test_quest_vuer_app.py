@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from xr_camera_teleop.operator.quest.vuer_app import (ELEMENTS_JS, IMAGE_TAG, RAY_TAG, RECONNECT_DIAL_MS,
+from xr_camera_teleop.operator.quest.vuer_app import (ELEMENTS_JS, ENVIRONMENT_TAG, IMAGE_TAG, RAY_TAG, RECONNECT_DIAL_MS,
                                                      RECONNECT_JS, with_scripts)
 
 REPO = Path(__file__).resolve().parents[2]
@@ -150,4 +150,97 @@ def test_server_scene_replaces_the_client_scene_without_cameras():
     r = subprocess.run([str(QUEST_PY), "-c", code], capture_output=True, text=True, timeout=60, cwd=REPO)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
-    assert out == {"tag": "Scene", "bg": ["Head"], "img": IMAGE_TAG, "ray": RAY_TAG}
+    assert out == {"tag": "Scene", "bg": [ENVIRONMENT_TAG, "Head"], "img": IMAGE_TAG, "ray": RAY_TAG}
+
+
+# Exercise the actual registered components without a browser or WebGL context. The matrix stub implements
+# only diagonal scale + translation; identity head orientation is enough to check viewport coverage and offsets.
+ELEMENT_HARNESS = r"""
+const vm = require('node:vm');
+const src = require('node:fs').readFileSync(0, 'utf8').replace(/^<script>|<\/script>$/g, '');
+class Matrix {
+  constructor() { this.elements = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]; }
+  compose(v,q,s) { this.elements[0]=s.x; this.elements[5]=s.y; this.elements[10]=s.z;
+    this.elements[12]=v.x; this.elements[13]=v.y; this.elements[14]=v.z; return this; }
+  copy(m) { this.elements=m.elements.slice(); return this; }
+  invert() { this.elements[12]*=-1; this.elements[13]*=-1; this.elements[14]*=-1; return this; }
+  multiplyMatrices(a,b) { this.copy(b); for (let i=12;i<15;i++) this.elements[i]+=a.elements[i]; return this; }
+}
+class Vector {
+  constructor(x=0,y=0,z=0) { Object.assign(this,{x,y,z}); }
+  setFromMatrixPosition(m) { this.x=m.elements[12]; this.y=m.elements[13]; this.z=m.elements[14]; return this; }
+  applyMatrix4(m) { this.x+=m.elements[12]; this.y+=m.elements[13]; this.z+=m.elements[14]; return this; }
+}
+class Quaternion { setFromEuler() { return this; } }
+class Texture { constructor() { this.offset={set(){}}; this.repeat={set(){}}; } }
+let effects=[],frames=[],mesh;
+const gl={alpha:1, getClearAlpha(){return this.alpha},setClearAlpha(a){this.alpha=a},xr:{isPresenting:true}};
+const scene={background:'opaque'};
+const React={createElement:(type,props,...children)=>({type,props,children}),
+  useMemo:fn=>fn(),useCallback:fn=>fn,useEffect:fn=>{},useLayoutEffect:fn=>effects.push(fn),
+  useRef:value=>({current:value===null ? mesh : value})};
+const FIBER={useThree:fn=>fn({gl,scene}),useFrame:fn=>frames.push(fn)};
+const VUER={CONTRIB_COMPONENT_LIST:{},useSocket:()=>({uplink:{publish(){}}})};
+const THREE={Matrix4:Matrix,Vector3:Vector,Quaternion,Euler:class{},Texture};
+const window={React,FIBER,THREE,VUER};
+vm.runInNewContext(src,{window,console});
+const components=VUER.CONTRIB_COMPONENT_LIST;
+components.XrtEnvironment(); const cleanup=effects.pop()();
+const env={background:scene.background,alpha:gl.alpha};
+cleanup(); env.restoredBackground=scene.background; env.restoredAlpha=gl.alpha;
+const head=new Matrix(); head.elements[12]=3; head.elements[13]=1.6;
+gl.xr.getCamera=()=>({matrixWorld:head});
+function render(props,xr=true,offset=0.15,pair=false) {
+  gl.xr.isPresenting=xr;
+  effects=[];frames=[];mesh={matrixWorld:new Matrix(),layers:{set(){}}};
+  components.XrtImage({_key:'robot',aspect:1.6,height:0.24,distanceToCamera:1,...props});
+  effects.forEach(fn=>fn());
+  const camera={matrixWorld:new Matrix().copy(head),projectionMatrix:new Matrix()};
+  camera.matrixWorld.elements[12]+=0.032;
+  camera.projectionMatrix.elements[0]=0.8;camera.projectionMatrix.elements[5]=1;
+  camera.projectionMatrix.elements[8]=offset;camera.projectionMatrix.elements[9]=-0.1;
+  if (pair) {
+    const other={matrixWorld:new Matrix().copy(head),projectionMatrix:new Matrix()};
+    other.matrixWorld.elements[12]-=0.032;other.projectionMatrix.elements[0]=0.6;
+    gl.xr.getCamera=()=>({matrixWorld:head,cameras:[camera,other]});
+  }
+  mesh.onBeforeRender(gl,scene,camera);
+  const firstWidth=mesh.matrixWorld.elements[0];
+  if (pair) mesh.onBeforeRender(gl,scene,gl.xr.getCamera().cameras[1]);
+  gl.xr.getCamera=()=>({matrixWorld:head});
+  const m=mesh.matrixWorld.elements;
+  return {width:m[0],height:m[5],x:m[12],y:m[13],z:m[14],...(pair?{firstWidth}:{})};
+}
+console.log(JSON.stringify({env,corner:render({position:[0.48,-0.22,0]}),
+  immersive:render({fit:'cover'}),leftAsym:render({fit:'cover'},true,-0.15),
+  inline:render({fit:'cover'},false),pair:render({fit:'cover'},true,0.15,true),
+  world:render({frame:'world',position:[1,2,3]})}));
+"""
+
+
+@pytest.fixture(scope="module")
+def elements():
+    if not shutil.which("node"):
+        pytest.skip("needs node")
+    r = subprocess.run(["node", "-e", ELEMENT_HARNESS], input=ELEMENTS_JS, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def test_environment_leaves_transparent_pixels_for_quest_passthrough(elements):
+    assert elements["env"] == {"background": None, "alpha": 0, "restoredBackground": "opaque", "restoredAlpha": 1}
+
+
+def test_corner_image_keeps_small_size_and_follows_the_head(elements):
+    assert elements["corner"] == pytest.approx({"width": 0.384, "height": 0.24, "x": 3.48, "y": 1.38, "z": -1})
+
+
+def test_immersive_image_covers_asymmetric_eye_viewports_without_stretching(elements):
+    for key in ("immersive", "leftAsym", "inline"):
+        image = elements[key]
+        assert image["width"] / image["height"] == pytest.approx(1.6)
+        assert image["height"] >= 2.2    # full vertical frustum, including asymmetric offset
+        assert image["width"] >= 2 * (0.032 + 1.15 / 0.8)  # horizontal frustum + eye offset
+    assert elements["world"] == pytest.approx({"width": 0.384, "height": 0.24, "x": 1, "y": 2, "z": 3})
+    assert elements["pair"]["width"] == elements["pair"]["firstWidth"]
+    assert elements["pair"]["width"] >= 2 * (0.032 + 1 / 0.6)  # both images fit the larger eye FOV

@@ -1,5 +1,11 @@
 # P5 — Robot gözüyle görüntü ve headset arayüzü
 
+**Current operator instructions (2026-11-16): [Quest operator interface](QUEST_UI.md).** The headset now uses English,
+starts with an immersive camera view, and offers a corner camera over transparent Quest passthrough. Left-stick
+click or right-stick hold opens the menu; right short click switches camera views. Heading lock ON prevents head
+turning. The notes below describe historical measurements and include older labels and mappings: the red panel
+button is now **PAUSE** and keeps SONIC running; earlier claims that it stops SONIC no longer apply.
+
 Tarih: 2026-11-12. Makine: MSI Raider 16 (GPU 145 W), SONIC `a0732b6` prebuilt deploy, MuJoCo 3.15, Vuer 0.1.6.
 Doğrulama insansız yapıldı: birim testleri ve headless Chrome + IWER Meta Quest emülatörü (GPU'da), gerçek sim ve SONIC
 ile (§5). Headset bu gece kullanılmadı.

@@ -3,7 +3,7 @@
 
     data/quest-env/bin/python -m xr_camera_teleop.operator.quest.server
 
-Quest browser:  https://<this machine>/  (443 is redirected to :8012 on MSI), Enter VR.
+Quest browser over USB ADB reverse: https://localhost:8012, then choose Pass-through for the room background.
 
 Streams, msgpack on ZMQ:
   PUB :5596 xr_frame (fullbody/xr_frame.py): head, both hands and both controllers in the operator floor frame, each
@@ -22,7 +22,7 @@ Streams, msgpack on ZMQ:
     plane per eye in the headset, forwarded without re-encoding; removed when the stream stalls so a frozen view
     never looks live.
 
-Panel (PLAN §6a, docs/quest-sonic/P5_ui.md): operator/quest/ui.py decides everything (pointers, raycast, hover,
+Panel (docs/quest-sonic/QUEST_UI.md): operator/quest/ui.py decides everything (pointers, raycast, hover,
 hold-to-confirm, pages, the freeze while open); ui_draw.py draws it; this module only steps it at UI_HZ on the event
 loop, publishes its requests and upserts the pictures (vuer_app's client elements): the panel as a world-locked
 image, the status strip as a head-locked one while the panel is closed, each pointer's ray as a ray.
@@ -74,7 +74,7 @@ STRIP_DRAW_HZ = 2.0
 RAY_HZ = 30.0
 VIEW_KEYS = ("robot-left", "robot-right")
 RAY_WIDTH = 0.003            # m
-STRIP = dict(distanceToCamera=0.9, height=0.026, position=[-0.10, -0.27, 0.0])   # head-locked, below the ego view
+STRIP = dict(distanceToCamera=0.9, height=0.026, position=[0.0, -0.47, 0.0])   # below the corner camera
 
 PAGE = b"""<!doctype html><meta charset=utf-8><title>Quest hands</title>
 <body style="margin:0;background:#111;color:#ddd;font:14px system-ui">
@@ -247,7 +247,7 @@ class QuestServer:
         self.camera = CameraFeed(a.camera, a.view_width, vfov_deg=a.view_vfov_deg, baseline_m=a.camera_baseline) \
             if a.camera else None
         self.view_rate = RateWin()
-        self.view = a.view            # live: GET /view?mode=none|ego|immersive (or the panel) switches it
+        self.view = a.view            # live: GET /view?mode= (or the panel / right stick) switches it
         self.view_log = deque(maxlen=600)    # robot view frames sent to the headset (GET /frames)
         # what the page has drawn (vuer_app SHOWN_EVENT): pictures in flight per stream (flow.py), latencies
         self.view_flow, self.panel_flow = InFlight(), InFlight()
@@ -386,7 +386,7 @@ class QuestServer:
             while True:
                 await asyncio.sleep(1.0)
         keys = list(VIEW_KEYS)
-        shown, last_seq = False, None
+        shown, last_seq, last_view = False, None, None
         while True:
             if not self._active(session):
                 # A newer connection took over. This one is usually a half-open socket the server never saw close
@@ -402,8 +402,10 @@ class QuestServer:
                     shown, last_seq = False, None
                     self.view_flow.reset()
             elif f is not None and now - f["t_rx"] < self.a.camera_timeout:
-                if f["seq"] != last_seq and self.view_flow.can_send(now):      # never queue frames: drop them
+                # Apply a layout change even when the feed's last frame has not advanced yet.
+                if (f["seq"] != last_seq or self.view != last_view) and self.view_flow.can_send(now):
                     last_seq = f["seq"]
+                    last_view = self.view
                     session.upsert(self.view_elements(f), to="bgChildren")
                     self.view_flow.sent(f["seq"], now)
                     self.view_rate.tick(now)
@@ -531,7 +533,7 @@ class QuestServer:
     def view_elements(self, f):
         """Two head-locked planes, left image on the left eye's layer 1 and right on layer 2 (as TeleVuer).
         A mono stream shows the same image to both eyes."""
-        from xr_camera_teleop.operator.quest.convert import CONVERGE_M, stereo_shift_px, view_plane
+        from xr_camera_teleop.operator.quest.convert import CONVERGE_M, CORNER_POSITION, stereo_shift_px, view_plane
         from xr_camera_teleop.operator.quest.vuer_app import image_plane
         w, h = f["size"]
         vfov, baseline = f.get("vfov_deg", self.a.view_vfov_deg), f.get("baseline_m", self.a.camera_baseline)
@@ -542,7 +544,9 @@ class QuestServer:
             shift = min(0.25 * w, stereo_shift_px(h, vfov, baseline,
                                                   CONVERGE_M.get(self.view, 0.0)))
         c = shift / w
-        common = dict(aspect=(w - shift) / h, height=height, distanceToCamera=dist, interpolate=True, seq=f["seq"])
+        common = dict(aspect=(w - shift) / h, height=height, distanceToCamera=dist, interpolate=True, seq=f["seq"],
+                      position=list(CORNER_POSITION) if self.view == "corner" else [0.0, 0.0, 0.0],
+                      fit="cover" if self.view == "immersive" else "fixed")
         return [image_plane(src=f["left"], key=VIEW_KEYS[0], layers=1, crop=[c, 1.0 - c], **common),
                 image_plane(src=right, key=VIEW_KEYS[1], layers=2, crop=[0.0, 1.0 - c], **common)]
 
@@ -639,7 +643,7 @@ class QuestServer:
                 elif path == "/view":
                     from urllib.parse import parse_qs
                     mode = parse_qs(self.path.partition("?")[2]).get("mode", [None])[0]
-                    if mode in ("none", "ego", "immersive"):
+                    if mode in ui.VIEWS:
                         srv.view = mode
                         print(f"[quest] view -> {mode}", flush=True)
                     self._send(200, json.dumps({"view": srv.view}).encode(), "application/json")
@@ -726,8 +730,9 @@ def main():
     ap.add_argument("--record", default=None, help="append every published message to this JSONL file")
     ap.add_argument("--camera", default=None, metavar="ZMQ",
                     help="robot stereo stream to show in the headset (PC2: tcp://192.168.123.164:5605)")
-    ap.add_argument("--view", choices=("ego", "immersive", "none"), default="ego",
-                    help="ego: window 1 m ahead with passthrough around it; immersive: fills the camera's FOV")
+    ap.add_argument("--view", choices=ui.VIEWS, default="immersive",
+                    help="immersive: fills headset view; corner: small lower-right camera over AR passthrough; "
+                         "ego: centered window; none: hide camera. Enter using the browser's Pass-through button.")
     ap.add_argument("--view-vfov-deg", type=float, default=70.0,
                     help="camera vertical FOV (immersive size, stereo convergence), only for camera packets without vfov_deg")
     ap.add_argument("--camera-baseline", type=float, default=0.12,

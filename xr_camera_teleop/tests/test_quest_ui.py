@@ -1,6 +1,7 @@
 """operator/quest/ui.py (and ui_draw.py): raycast, hover, hold-to-confirm, immediate Stop, pages built from the knob
 table, SET values, opening and closing (stick, hand menu), the freeze-while-open rule, hand and controller pointers."""
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -75,11 +76,11 @@ class Rig:
 
     def open(self):
         self.ctrl["stick_press"] = True
-        out = self.step()
+        reqs = self.run(P.right_menu_hold_s + 0.06)
         self.ctrl["stick_press"] = False
-        self.step()
+        reqs += list(self.step().requests)
         assert self.panel.open
-        return out
+        return ui.UiStep(tuple(reqs))
 
     def point_at(self, item_id):
         it = self.panel.item(item_id)
@@ -169,7 +170,7 @@ def test_knob_rows_show_the_nodes_values_with_the_knob_labels():
     r.open()
     r.panel.page = "hareket"
     texts = {tuple(lines)[0]: tuple(lines) for _, lines in r.panel.picture().texts if lines}
-    assert texts["Hız"] == ("Hız", "0.70") and texts["Yön kilidi"] == ("Yön kilidi", "AÇIK")
+    assert texts["Speed"] == ("Speed", "0.70") and texts["Heading lock"] == ("Heading lock", "ON")
 
 
 def test_tabs_switch_pages_on_the_press():
@@ -291,12 +292,78 @@ def test_opening_pauses_an_active_robot_and_closing_resumes_it():
     assert r.press("close", 0.05) == [ui.Request(UiKind.RESUME)] and not r.panel.open
 
 
-def test_stick_press_toggles_the_panel():
+def test_right_stick_hold_toggles_the_panel_with_one_controller():
     r = Rig()
     r.open()
     r.ctrl["stick_press"] = True
-    r.step()
+    r.run(P.right_menu_hold_s + 0.06)
     assert not r.panel.open
+    r.ctrl["stick_press"] = False
+    assert r.step().view is None and r.view == "ego"
+
+
+@pytest.mark.parametrize("initial,expected", [("immersive", "corner"), ("corner", "immersive"),
+                                               ("ego", "corner"), ("none", "corner")])
+def test_right_short_click_switches_view_on_release_without_a_pause(initial, expected):
+    r = Rig(status("active"))
+    r.view = initial
+    r.ctrl["stick_press"] = True
+    assert r.run(0.2) == []
+    assert r.view == initial and not r.panel.open
+    r.ctrl["stick_press"] = False
+    out = r.step()
+    assert out.view == expected and out.requests == () and not r.panel.open
+    assert r.run(0.2) == [] and r.view == expected
+
+
+def test_left_stick_click_is_immediate_and_preserves_panel_pause_ownership():
+    r = Rig(status("active"))
+    f = r.frame()
+    left = replace(f.controllers["right"], stick_press=True)
+    f = replace(f, controllers={"left": left, "right": f.controllers["right"]})
+    out = r.panel.step(r.t, f, r.st, r.t, "immersive")
+    assert out.requests == (ui.Request(UiKind.PAUSE),) and out.view is None
+    assert r.panel.open and r.panel.holds_pause
+    assert r.panel.step(r.t, f, r.st, r.t, "immersive").requests == ()  # held: no repeat
+
+
+@pytest.mark.parametrize("loss", ["stale", "disconnected", "missing"])
+def test_controller_loss_cancels_a_pending_view_click(loss):
+    r = Rig(status("active"))
+    r.view = "immersive"
+    r.ctrl["stick_press"] = True
+    r.run(0.1)
+    f = r.frame()
+    if loss == "disconnected":
+        f = replace(f, connected=False)
+    elif loss == "missing":
+        f = None
+    r.t += 0.3  # the existing controller stamp is stale
+    out = r.panel.step(r.t, f, r.st, r.t, r.view)
+    assert out == ui.UiStep() and not r.panel.open
+    r.ctrl["stick_press"] = False
+    assert r.step() == ui.UiStep()
+
+
+def test_long_release_between_samples_opens_menu_without_switching_view():
+    r = Rig(status("active"))
+    r.ctrl["stick_press"] = True
+    r.step()
+    r.ctrl["stick_press"] = False
+    out = r.step(dt=0.7)
+    assert out.view is None and r.panel.open
+    assert out.requests == (ui.Request(UiKind.PAUSE),)
+
+
+def test_view_shortcut_does_not_close_or_resume_an_open_menu():
+    r = Rig(status("active"))
+    r.open()
+    r.st = status("paused")
+    r.ctrl["stick_press"] = True
+    assert r.run(0.1) == []
+    r.ctrl["stick_press"] = False
+    assert r.step().view == "corner"
+    assert r.panel.open and r.panel.holds_pause
 
 
 def test_an_automatic_pause_is_taken_over_and_resumed_on_close():
@@ -322,18 +389,18 @@ def test_the_robot_stays_frozen_while_open():
     assert r.press("close", 0.05) == [ui.Request(UiKind.RESUME)]
 
 
-def test_duraklat_keeps_the_robot_paused_after_closing():
+def test_pause_keeps_the_robot_paused_after_closing():
     r = Rig(status("active"))
     r.open()
     r.st = status("paused")
-    assert r.panel._label(r.panel.item("robot.pause")) == "Duraklat"
+    assert r.panel._label(r.panel.item("robot.pause")) == "Pause"
     assert r.press("robot.pause", 0.7) == [ui.Request(UiKind.PAUSE)]
     assert not r.panel.holds_pause
-    assert r.panel._label(r.panel.item("robot.pause")) == "Devam"
+    assert r.panel._label(r.panel.item("robot.pause")) == "Resume"
     assert r.press("close", 0.05) == []
 
 
-def test_devam_resumes_and_closes():
+def test_resume_resumes_and_closes():
     r = Rig(status("paused"))
     r.open()
     assert r.press("robot.pause", 0.7) == [ui.Request(UiKind.RESUME)] and not r.panel.open
@@ -441,8 +508,104 @@ def test_pictures_render():
     assert jpeg_size(jpg) == (round(P.width * ui_draw.PX_PER_M), round(P.height * ui_draw.PX_PER_M))
     strip, aspect = ui_draw.render_strip(r.panel.strip())
     assert jpeg_size(strip) is not None and aspect > 3
-    assert r.panel.strip().segments[0] == ("HAZIR", "ok")
+    assert r.panel.strip().segments[0] == ("READY", "ok")
     silent = ui.Panel(P)
     silent.step(1.0, None, None, None, "ego")
     assert silent.strip().segments[0][1] == "bad"
+
+
+@pytest.mark.parametrize("state", ["off", "standby", "active", "paused", "offline"])
+def test_every_page_and_strip_uses_english_including_knobs_and_dynamic_states(state):
+    r = Rig(status(state if state != "offline" else "paused", segment=True, ready=False, live=False,
+                   operator={"mode": "hands", "heading_lock": True}))
+    r.open()
+    if state == "offline":
+        r.panel.step(r.t, r.frame(), None, None, "corner")
+    else:
+        r.panel.rates = dict(head_hz=72, hand_hz=[60, 60], ctrl_hz=[72, 72], camera_fps=30, camera_age_ms=40)
+    texts = []
+    for page in ui.PAGES:
+        r.panel.page = page
+        pic = r.panel.picture()
+        texts.extend(it.label for it in pic.items)
+        texts.extend(line for _, lines in pic.texts for line in lines)
+    texts.extend(t for t, _ in r.panel.strip().segments)
+    assert not any(ch in "çÇğĞıİöÖşŞüÜ" for text in texts for ch in text)
+    assert all(kb.label.isascii() for kb in KNOBS.values())
+    assert {"PAUSE", "Controls", "Immersive", "Corner", "Window", "Off", "Start", "Calibrate & engage"} <= set(texts)
+    assert ("Node offline: robot controls disabled" in texts) == (state == "offline")
+
+
+@pytest.mark.parametrize("locked", [True, False])
+def test_heading_lock_copy_explains_looking_around_and_opt_in_head_turning(locked):
+    r = Rig(status(operator={"mode": "walk", "heading_lock": locked}))
+    r.open()
+    lines = r.panel._text("robot.status", r.st, True)
+    assert f"Heading lock: {'ON' if locked else 'OFF'}" in lines
+    assert ("Looking around does not turn robot" if locked else "Head turning enabled") in lines
+    r.panel.page = "hareket"
+    note = " ".join(r.panel.picture().texts[-1][1])
+    assert "Heading lock ON: looking around does not turn the robot" in note
+    assert "OFF: enable head turning" in note and "opt-in" in note
+
+
+def test_brief_head_hold_is_nonblocking_feedback_while_upper_body_remains_live():
+    r = Rig(status("active", operator={"mode": "hands", "head_fresh": False, "head_hold": True,
+                                      "head_age_s": 0.42}))
+    r.step()
+    assert not r.panel.open
+    segs = r.panel.strip().segments
+    assert ("Head pose held · arm inputs continue", "dim") in segs
+    assert not any(tone == "bad" for _, tone in segs)
+    assert "Head pose held; arm inputs continue" in r.panel._text("robot.status", r.st, True)
+    assert "Head age 420 ms" in r.panel._text("sistem.rates", r.st, True)
+    r.st = status("paused", live=False, operator={"head_fresh": False, "head_hold": False})
+    r.step()
+    assert ("Tracking unavailable", "bad") in r.panel.strip().segments
+
+
+@pytest.mark.parametrize("error,expected", [
+    ("no frames", "Waiting for enough head tracking samples."),
+    ("only 3 head samples (need 20)", "Waiting for enough head tracking samples."),
+    ("held for 0.3 s (need 0.8 s)", "Hold the neutral pose a little longer."),
+    ("head moved: position spread 4 cm", "Keep your head still and look forward."),
+    ("head turned: heading spread 5 deg", "Keep your head still and look forward."),
+    ("head tilted 30 deg", "Stand upright and look forward."),
+    ("head height 0.80 m is not a standing height", "Stand at your normal height and retry."),
+    ("the headset reconnected or recentered during calibration", "Headset reference changed. Calibrate again."),
+    ("head tilted 30 deg; previous calibration kept", "Stand upright and look forward. Previous calibration kept."),
+    ("Başını dik tut, ileri bak", "Stand still, look forward, and retry calibration."),
+])
+def test_core_calibration_diagnostics_are_english_operator_guidance_on_panel_and_strip(error, expected):
+    r = Rig(status(operator={"calibration_error": error}))
+    r.open()
+    assert expected in r.panel._text("robot.status", r.st, True)
+    assert (expected, "warn") in r.panel.strip().segments
+    assert all(c not in "çÇğĞıİöÖşŞüÜ" for c in expected)
+
+
+def test_calibration_progress_has_plain_english_pose_guidance():
+    r = Rig(status(operator={"calibrating": 0.5}))
+    r.step()
+    assert ("Calibrating 50%: stand still and look forward.", "warn") in r.panel.strip().segments
+
+
+def test_complete_controller_map_is_visible_on_controls_page_and_fits_in_the_panel():
+    from PIL import Image, ImageDraw
+    from xr_camera_teleop.operator.quest import ui_draw
+    r = Rig()
+    r.open()
+    r.panel.page = "controls"
+    rect, lines = r.panel.picture().texts[-1]
+    assert lines == ui.CONTROLLER_MAP
+    text = "\n".join(lines)
+    for control in ("Left stick", "Right stick", "Trigger", "Grip", "B/Y", "A/X tap", "A/X hold 1 s",
+                    "A+B (right) / X+Y (left)", "A+B+X+Y hold 0.5 s", "0.6 s", "passthrough"):
+        assert control in text
+    box = ui_draw._box(rect)
+    size = min(30, max(12, int((box[3] - box[1]) / (len(lines) * 1.3))))
+    assert size >= 26  # readable at the panel's 0.45 m distance; every line survives the renderer's fit
+    assert len(lines) * int(size * 1.3) <= box[3] - box[1]
+    draw = ImageDraw.Draw(Image.new("RGB", (8, 8)))
+    assert all(draw.textlength(line, font=ui_draw.font(size)) <= box[2] - box[0] for line in lines)
 
