@@ -191,7 +191,7 @@ case "${1:-}" in
   1. Quest: run deploy/quest_adb.sh open (USB or Wi-Fi), then enter the immersive session.
   2. Click the left stick for the panel: Start, then stand straight, look ahead and select Calibrate & engage
      (or hold A for 1 s). Walk with the stick; put the controllers down to use your hands.
-  3. Right-stick short click: Immersive / Corner. PAUSE (or A+B+X+Y held 0.5 s) pauses. Shut down: $0 stop
+  3. Right-stick short click: Centered / Corner. PAUSE (or A+B+X+Y held 0.5 s) pauses. Shut down: $0 stop
 
 EOF
     ;;
