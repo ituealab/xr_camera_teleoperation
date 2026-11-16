@@ -1,0 +1,724 @@
+{
+  "evidence": "private FK and source inspection; no DDS, dynamics, hardware or contact trial",
+  "source_commit": "a0732b642c0333077e127a2f56ab0014c196bca4",
+  "deploy_binary_sha256": "d194e7fec2b3393c3a9954abf119493da2c8b9372655ab8fbec8effabb014ddf",
+  "dds_domain_in_manifest": 42,
+  "source_sha256": {
+    "gear_sonic_deploy/src/g1/g1_deploy_onnx_ref/include/dex3_hands.hpp": "cba9e3317ab7aca24e71f70abcd641377ed91a1612ac387c29d55192bb27ab47",
+    "gear_sonic_deploy/thirdparty/unitree_sdk2/example/g1/dex3/g1_dex3_example.cpp": "0b639a74a0b3cf638ee921ee57a1c1056c2bedb76426612d97eab21e245cbb66",
+    "gear_sonic/data/robot_model/model_data/g1/g1_29dof_with_hand.xml": "58c82f77753db54f8a6ca0a8e020e142b015d8587db6cfc442f9a75f2bc444c6",
+    "assets/unitree_hand/unitree_dex3_left.urdf": "569e4d8ca55b1b76e51cd41df3cd6f655c5475a3e02e908f673f999759c51bd0",
+    "assets/unitree_hand/unitree_dex3_right.urdf": "4e36e939466d386524d38079f8e2ff84d9dd4d3a7f8db6319374067970ad7075"
+  },
+  "offset_rad": 1.1,
+  "offset_status": "inferred from local taught poses; not manufacturer-specified or independently calibrated",
+  "physical_limit_correction_supported": false,
+  "remaining_dependency": "Per-hand mapping q_urdf = sign*q_dds + offset, tied to measured thumb-base geometry and hand/firmware identity, plus manufacturer-supported safe DDS travel bounds for that calibration. The local taught poses alone do not supply those bounds.",
+  "hands": {
+    "left": {
+      "manufacturer_urdf_thumb0_rad": [
+        -1.04719755,
+        1.04719755
+      ],
+      "sdk_direct_dds_thumb0_rad": [
+        -1.05,
+        1.05
+      ],
+      "local_inferred_dds_thumb0_rad": [
+        -2.14719755,
+        -0.05280245000000017
+      ],
+      "sim_shifted_thumb0_rad": [
+        -2.1471999999999998,
+        -0.05280000000000018
+      ],
+      "former_index_thumb0": {
+        "local_q": -1.4917,
+        "urdf_q_if_local_offset_correct": -0.39169999999999994,
+        "inside_urdf_after_inferred_conversion": true,
+        "inside_sdk_direct_dds_range": false,
+        "urdf_lower_margin_after_conversion_rad": 0.65549755,
+        "sdk_lower_limit_violation_rad": 0.4417
+      },
+      "hypothetical_unclamped_local_model": {
+        "requested_q": [
+          -1.4917,
+          0.648875,
+          0.777253,
+          0.0,
+          0.0,
+          -0.431054,
+          -1.569015
+        ],
+        "index_tip_gap_mm": 4.000018868934709,
+        "tips_m": {
+          "thumb": [
+            0.13599998680433256,
+            -0.06000000858246366,
+            0.028499999441359416
+          ],
+          "index": [
+            0.14000000567320545,
+            -0.05999998634984844,
+            0.028500000000000004
+          ],
+          "middle": [
+            0.2150000000000001,
+            0.004600000000000029,
+            -0.02850000000000002
+          ]
+        },
+        "nonadjacent_hand_clearance_mm": 0.61568660673704,
+        "all_joints_in_model_range": true,
+        "deployable_with_current_binary": false
+      },
+      "current_binary_former_target": {
+        "requested_q": [
+          -1.4917,
+          0.648875,
+          0.777253,
+          0.0,
+          0.0,
+          -0.431054,
+          -1.569015
+        ],
+        "q": [
+          -1.05,
+          0.648875,
+          0.777253,
+          0.0,
+          0.0,
+          -0.431054,
+          -1.569015
+        ],
+        "clamp_delta_rad": [
+          0.4417,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "evidence": "steady deployment-clamped kinematics; not measured motion or object contact",
+        "tips_m": {
+          "thumb": [
+            0.1415608921208141,
+            -0.06000000858246367,
+            -0.003731154419729745
+          ],
+          "index": [
+            0.14000000567320545,
+            -0.05999998634984844,
+            0.028500000000000004
+          ],
+          "middle": [
+            0.2150000000000001,
+            0.004600000000000029,
+            -0.02850000000000002
+          ]
+        },
+        "tip_gaps_mm": {
+          "index": 32.268927495832386,
+          "middle": 100.8957847797636
+        },
+        "nonadjacent_hand_clearance_mm": 7.213585827398574,
+        "thumb_finger_clearance_mm": 14.712966662385456
+      },
+      "vendor_zero_interpretation": {
+        "command_q": [
+          -0.39169999999999994,
+          0.648875,
+          0.777253,
+          0.0,
+          0.0,
+          -0.431054,
+          -1.569015
+        ],
+        "index_tip_gap_mm": 4.000018868934709,
+        "target_survives_sdk_and_sonic_clamp": true,
+        "valid_for_local_hardware": "unknown until its zero is independently calibrated",
+        "both_pinches": {
+          "index": {
+            "requested_q": [
+              -0.39169999999999994,
+              0.648875,
+              0.777253,
+              0.0,
+              0.0,
+              -0.431054,
+              -1.569015
+            ],
+            "q": [
+              -0.39169999999999994,
+              0.648875,
+              0.777253,
+              0.0,
+              0.0,
+              -0.431054,
+              -1.569015
+            ],
+            "clamp_delta_rad": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "evidence": "steady deployment-clamped kinematics; not measured motion or object contact",
+            "tips_m": {
+              "thumb": [
+                0.13599998680433256,
+                -0.06000000858246366,
+                0.028499999441359416
+              ],
+              "index": [
+                0.14000000567320545,
+                -0.05999998634984844,
+                0.028500000000000004
+              ],
+              "middle": [
+                0.2150000000000001,
+                0.004600000000000029,
+                -0.02850000000000002
+              ]
+            },
+            "tip_gaps_mm": {
+              "index": 4.000018868934709,
+              "middle": 116.88953387743919
+            },
+            "nonadjacent_hand_clearance_mm": 0.61568660673704,
+            "thumb_finger_clearance_mm": 0.61568660673704
+          },
+          "middle": {
+            "requested_q": [
+              0.39170000000000005,
+              0.648875,
+              0.777253,
+              -0.431054,
+              -1.569015,
+              0.0,
+              0.0
+            ],
+            "q": [
+              0.39170000000000005,
+              0.648875,
+              0.777253,
+              -0.431054,
+              -1.569015,
+              0.0,
+              0.0
+            ],
+            "clamp_delta_rad": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "evidence": "steady deployment-clamped kinematics; not measured motion or object contact",
+            "tips_m": {
+              "thumb": [
+                0.13599998680433248,
+                -0.060000008582463654,
+                -0.028499999441359326
+              ],
+              "index": [
+                0.21500000000000008,
+                0.004600000000000028,
+                0.02849999999999999
+              ],
+              "middle": [
+                0.1400000056732055,
+                -0.05999998634984843,
+                -0.028500000000000004
+              ]
+            },
+            "tip_gaps_mm": {
+              "index": 116.88953387743916,
+              "middle": 4.0000188689348475
+            },
+            "nonadjacent_hand_clearance_mm": 0.6036198597648016,
+            "thumb_finger_clearance_mm": 0.6036198597648016
+          }
+        }
+      },
+      "current_index_gap_lower_bound_mm": 16.186783659510624
+    },
+    "right": {
+      "manufacturer_urdf_thumb0_rad": [
+        -1.04719755,
+        1.04719755
+      ],
+      "sdk_direct_dds_thumb0_rad": [
+        -1.05,
+        1.05
+      ],
+      "local_inferred_dds_thumb0_rad": [
+        -2.14719755,
+        -0.05280245000000017
+      ],
+      "sim_shifted_thumb0_rad": [
+        -2.1471999999999998,
+        -0.05280000000000018
+      ],
+      "former_index_thumb0": {
+        "local_q": -1.4917,
+        "urdf_q_if_local_offset_correct": -0.39169999999999994,
+        "inside_urdf_after_inferred_conversion": true,
+        "inside_sdk_direct_dds_range": false,
+        "urdf_lower_margin_after_conversion_rad": 0.65549755,
+        "sdk_lower_limit_violation_rad": 0.4417
+      },
+      "hypothetical_unclamped_local_model": {
+        "requested_q": [
+          -1.4917,
+          -0.648875,
+          -0.777253,
+          -0.0,
+          -0.0,
+          0.431054,
+          1.569015
+        ],
+        "index_tip_gap_mm": 4.000018868934709,
+        "tips_m": {
+          "thumb": [
+            0.13599998680433256,
+            0.06000000858246366,
+            0.028499999441359416
+          ],
+          "index": [
+            0.14000000567320545,
+            0.05999998634984844,
+            0.028500000000000004
+          ],
+          "middle": [
+            0.2150000000000001,
+            -0.004600000000000029,
+            -0.02850000000000002
+          ]
+        },
+        "nonadjacent_hand_clearance_mm": 0.6036198597647315,
+        "all_joints_in_model_range": true,
+        "deployable_with_current_binary": false
+      },
+      "current_binary_former_target": {
+        "requested_q": [
+          -1.4917,
+          -0.648875,
+          -0.777253,
+          -0.0,
+          -0.0,
+          0.431054,
+          1.569015
+        ],
+        "q": [
+          -1.05,
+          -0.648875,
+          -0.777253,
+          -0.0,
+          -0.0,
+          0.431054,
+          1.569015
+        ],
+        "clamp_delta_rad": [
+          0.4417,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "evidence": "steady deployment-clamped kinematics; not measured motion or object contact",
+        "tips_m": {
+          "thumb": [
+            0.1415608921208141,
+            0.06000000858246367,
+            -0.003731154419729745
+          ],
+          "index": [
+            0.14000000567320545,
+            0.05999998634984844,
+            0.028500000000000004
+          ],
+          "middle": [
+            0.2150000000000001,
+            -0.004600000000000029,
+            -0.02850000000000002
+          ]
+        },
+        "tip_gaps_mm": {
+          "index": 32.268927495832386,
+          "middle": 100.8957847797636
+        },
+        "nonadjacent_hand_clearance_mm": 7.213585657347253,
+        "thumb_finger_clearance_mm": 14.888017097249817
+      },
+      "vendor_zero_interpretation": {
+        "command_q": [
+          -0.39169999999999994,
+          -0.648875,
+          -0.777253,
+          -0.0,
+          -0.0,
+          0.431054,
+          1.569015
+        ],
+        "index_tip_gap_mm": 4.000018868934709,
+        "target_survives_sdk_and_sonic_clamp": true,
+        "valid_for_local_hardware": "unknown until its zero is independently calibrated",
+        "both_pinches": {
+          "index": {
+            "requested_q": [
+              -0.39169999999999994,
+              -0.648875,
+              -0.777253,
+              -0.0,
+              -0.0,
+              0.431054,
+              1.569015
+            ],
+            "q": [
+              -0.39169999999999994,
+              -0.648875,
+              -0.777253,
+              -0.0,
+              -0.0,
+              0.431054,
+              1.569015
+            ],
+            "clamp_delta_rad": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "evidence": "steady deployment-clamped kinematics; not measured motion or object contact",
+            "tips_m": {
+              "thumb": [
+                0.13599998680433256,
+                0.06000000858246366,
+                0.028499999441359416
+              ],
+              "index": [
+                0.14000000567320545,
+                0.05999998634984844,
+                0.028500000000000004
+              ],
+              "middle": [
+                0.2150000000000001,
+                -0.004600000000000029,
+                -0.02850000000000002
+              ]
+            },
+            "tip_gaps_mm": {
+              "index": 4.000018868934709,
+              "middle": 116.88953387743919
+            },
+            "nonadjacent_hand_clearance_mm": 0.6036198597647315,
+            "thumb_finger_clearance_mm": 0.6036198597647315
+          },
+          "middle": {
+            "requested_q": [
+              0.39170000000000005,
+              -0.648875,
+              -0.777253,
+              0.431054,
+              1.569015,
+              -0.0,
+              -0.0
+            ],
+            "q": [
+              0.39170000000000005,
+              -0.648875,
+              -0.777253,
+              0.431054,
+              1.569015,
+              -0.0,
+              -0.0
+            ],
+            "clamp_delta_rad": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "evidence": "steady deployment-clamped kinematics; not measured motion or object contact",
+            "tips_m": {
+              "thumb": [
+                0.13599998680433248,
+                0.060000008582463654,
+                -0.028499999441359326
+              ],
+              "index": [
+                0.21500000000000008,
+                -0.004600000000000028,
+                0.02849999999999999
+              ],
+              "middle": [
+                0.1400000056732055,
+                0.05999998634984843,
+                -0.028500000000000004
+              ]
+            },
+            "tip_gaps_mm": {
+              "index": 116.88953387743916,
+              "middle": 4.0000188689348475
+            },
+            "nonadjacent_hand_clearance_mm": 0.6156866067371545,
+            "thumb_finger_clearance_mm": 0.6156866067371545
+          }
+        }
+      },
+      "current_index_gap_lower_bound_mm": 16.186783659510624
+    }
+  },
+  "current_stored_targets": {
+    "evidence": "private steady clamp-aware FK; no DDS, dynamics, hardware or object pickup",
+    "deploy_binary": "/home/aksoy-msi/code/humanoid-lab-main/data/models/sonic-deploy/g1_deploy_onnx_ref",
+    "deploy_binary_sha256": "d194e7fec2b3393c3a9954abf119493da2c8b9372655ab8fbec8effabb014ddf",
+    "max_close_ratio": 1.0,
+    "hands": {
+      "left": {
+        "index": {
+          "requested_q": [
+            -1.05,
+            -0.654906,
+            1.745329,
+            0.0,
+            0.0,
+            -1.57,
+            -0.838032
+          ],
+          "q": [
+            -1.05,
+            -0.654906,
+            1.745329,
+            0.0,
+            0.0,
+            -1.57,
+            -0.838032
+          ],
+          "clamp_delta_rad": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "evidence": "steady deployment-clamped kinematics; not measured motion or object contact",
+          "tips_m": {
+            "thumb": [
+              0.0809276166561247,
+              -0.07572973161524037,
+              -0.0006969617310721005
+            ],
+            "index": [
+              0.08209671217073701,
+              -0.0746759209753302,
+              0.028500000000000025
+            ],
+            "middle": [
+              0.2150000000000001,
+              0.004600000000000029,
+              -0.02850000000000002
+            ]
+          },
+          "tip_gaps_mm": {
+            "index": 29.239354909312976,
+            "middle": 158.74910611989947
+          },
+          "nonadjacent_hand_clearance_mm": 6.033598845726727,
+          "thumb_finger_clearance_mm": 13.360660525094781,
+          "index_gap_lower_bound_mm": 16.186783659510624,
+          "target_survives_clamp": true,
+          "fingertip_pinch_passed": false
+        },
+        "middle": {
+          "requested_q": [
+            -0.7083,
+            0.648875,
+            0.777253,
+            -0.431054,
+            -1.569015,
+            0.0,
+            0.0
+          ],
+          "q": [
+            -0.7083,
+            0.648875,
+            0.777253,
+            -0.431054,
+            -1.569015,
+            0.0,
+            0.0
+          ],
+          "clamp_delta_rad": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "evidence": "steady deployment-clamped kinematics; not measured motion or object contact",
+          "tips_m": {
+            "thumb": [
+              0.13599998680433248,
+              -0.060000008582463654,
+              -0.028499999441359326
+            ],
+            "index": [
+              0.21500000000000008,
+              0.004600000000000028,
+              0.02849999999999999
+            ],
+            "middle": [
+              0.1400000056732055,
+              -0.05999998634984843,
+              -0.028500000000000004
+            ]
+          },
+          "tip_gaps_mm": {
+            "index": 116.88953387743916,
+            "middle": 4.0000188689348475
+          },
+          "nonadjacent_hand_clearance_mm": 0.6036198597648016,
+          "thumb_finger_clearance_mm": 0.6036198597648016,
+          "index_gap_lower_bound_mm": 16.186783659510624,
+          "target_survives_clamp": true,
+          "fingertip_pinch_passed": true
+        }
+      },
+      "right": {
+        "index": {
+          "requested_q": [
+            -1.05,
+            0.654906,
+            -1.745329,
+            -0.0,
+            -0.0,
+            1.57,
+            0.838032
+          ],
+          "q": [
+            -1.05,
+            0.654906,
+            -1.745329,
+            -0.0,
+            -0.0,
+            1.57,
+            0.838032
+          ],
+          "clamp_delta_rad": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "evidence": "steady deployment-clamped kinematics; not measured motion or object contact",
+          "tips_m": {
+            "thumb": [
+              0.0809276166561247,
+              0.07572973161524037,
+              -0.0006969617310721005
+            ],
+            "index": [
+              0.08209671217073701,
+              0.0746759209753302,
+              0.028500000000000025
+            ],
+            "middle": [
+              0.2150000000000001,
+              -0.004600000000000029,
+              -0.02850000000000002
+            ]
+          },
+          "tip_gaps_mm": {
+            "index": 29.239354909312976,
+            "middle": 158.74910611989947
+          },
+          "nonadjacent_hand_clearance_mm": 6.033647208555669,
+          "thumb_finger_clearance_mm": 13.528132747240615,
+          "index_gap_lower_bound_mm": 16.186783659510624,
+          "target_survives_clamp": true,
+          "fingertip_pinch_passed": false
+        },
+        "middle": {
+          "requested_q": [
+            -0.7083,
+            -0.648875,
+            -0.777253,
+            0.431054,
+            1.569015,
+            -0.0,
+            -0.0
+          ],
+          "q": [
+            -0.7083,
+            -0.648875,
+            -0.777253,
+            0.431054,
+            1.569015,
+            -0.0,
+            -0.0
+          ],
+          "clamp_delta_rad": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "evidence": "steady deployment-clamped kinematics; not measured motion or object contact",
+          "tips_m": {
+            "thumb": [
+              0.13599998680433248,
+              0.060000008582463654,
+              -0.028499999441359326
+            ],
+            "index": [
+              0.21500000000000008,
+              -0.004600000000000028,
+              0.02849999999999999
+            ],
+            "middle": [
+              0.1400000056732055,
+              0.05999998634984843,
+              -0.028500000000000004
+            ]
+          },
+          "tip_gaps_mm": {
+            "index": 116.88953387743916,
+            "middle": 4.0000188689348475
+          },
+          "nonadjacent_hand_clearance_mm": 0.6156866067371545,
+          "thumb_finger_clearance_mm": 0.6156866067371545,
+          "index_gap_lower_bound_mm": 16.186783659510624,
+          "target_survives_clamp": true,
+          "fingertip_pinch_passed": true
+        }
+      }
+    },
+    "passed": false
+  }
+}

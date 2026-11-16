@@ -1,10 +1,15 @@
-"""The sim's Dex3 thumb_0 in the real hands' joint convention (the MJCF's is offset by THUMB0_ZERO_OFFSET).
+"""The sim's Dex3 thumb_0 in the locally inferred hand convention.
 
-Upstream's G1 + Dex3 MJCF (gear_sonic g1_29dof_with_hand.xml, the URDF's kinematics) and our real hands agree on every
-Dex3 joint but thumb_0: the angle a real hand reports and obeys is the URDF angle minus ~1.1 rad. Read on the real
-hands (robot/thumb_shaping.py, taught from lowstate): the open thumb is at thumb_0 = -1.15 (left) / -1.08 (right), the
-index pinch at -1.77..-1.99, the middle pinch at -0.37, the fist at -1.13 -- most of it outside the URDF's +-1.047, so
-these cannot be URDF angles. Through the MJCF, the four taught poses each put the thumb where it belongs at one
+THUMB0_ZERO_OFFSET is a fit to the locally taught poses, not a manufacturer SDK conversion or a measured
+mechanical travel limit. Unitree's URDF specifies +/-1.04719755 and its SDK example sends +/-1.05 directly
+as DDS motor q, without this offset. Consequently, shifting the model range establishes model reachability
+only; it does not authorize widening the deployment clamp. See docs/quest-sonic/DEX3_LIMIT_AUDIT.md.
+
+Upstream's G1 + Dex3 MJCF (gear_sonic g1_29dof_with_hand.xml, the URDF's kinematics) and the locally taught poses
+suggest a thumb_0 zero discrepancy: the local angle is modeled as the URDF angle minus ~1.1 rad. In
+robot/thumb_shaping.py (taught from lowstate), the open thumb is at thumb_0 = -1.15 (left) / -1.08 (right), the
+index pinch at -1.77..-1.99, the middle pinch at -0.37, the fist at -1.13 -- many outside the published URDF interval.
+Through the MJCF, the four taught poses each put the thumb at the intended location with one
 offset (thumb tip from robot/thumb_shaping.py's taught poses in the wrist_yaw frame; tests/test_sim_dex3.py):
   index and middle pinch tips laterally symmetric (index and middle fingers are)    1.07 / 1.08 rad
   fist thumb tip on the palm's mid-plane                                            1.13 rad
@@ -13,16 +18,16 @@ Without it the sim reads every such command as a thumb turned ~60 deg toward the
 URDF -1.047), so its flexion curls the thumb sideways past the index finger: the "weird" thumb that the real robot,
 given the same commands, does not show.
 
-The fix is the sim's model only: thumb_0 gets `ref = -offset` (MuJoCo rotates a hinge by qpos - qpos0, qpos0 = ref)
-and its range shifted by -offset. qpos of the joint is then the hardware angle, so upstream's PD (motor_cmd q - qpos)
-and its rt/dex3/*/state (qpos) are in the real hands' units with no change to upstream or to what is sent; SONIC's
-deploy, which reads that state for its per-tick hand delta clamp, sees what it would see on the robot. The thumb's
-initial pose (qpos0) is the upstream model's zero pose.
+The sim implements this interpretation with thumb_0 `ref = -offset` (MuJoCo rotates a hinge by qpos - qpos0,
+qpos0 = ref) and its range shifted by -offset. Its qpos, upstream PD (motor_cmd q - qpos) and rt/dex3/*/state
+then share the local taught coordinate, including the state SONIC uses for its per-tick hand delta clamp.
+This consistency inside simulation does not independently verify the real hand's zero. The thumb's initial
+pose (qpos0) is the upstream model's zero pose.
 """
 from __future__ import annotations
 
 SIDES = ("left", "right")
-THUMB0_ZERO_OFFSET = 1.10        # rad: URDF/MJCF thumb_0 angle = real hand's thumb_0 angle + this (both hands)
+THUMB0_ZERO_OFFSET = 1.10        # inferred rad: model angle = local hand angle + offset; not an SDK specification
 
 # The pinned SONIC executable's include/dex3_hands.hpp, NOT physical joint limits.
 # Keep separate from apply_hardware_zero: a software clamp does not change the mechanism.
@@ -64,7 +69,7 @@ def thumb0_joint(side: str) -> str:
 
 
 def apply_hardware_zero(spec, offset: float = THUMB0_ZERO_OFFSET) -> None:
-    """Re-zero both Dex3 thumb_0 hinges of an MjSpec to the real hands' convention (see the module doc)."""
+    """Re-zero both thumb_0 hinges to the locally inferred convention (see the module doc)."""
     for side in SIDES:
         j = spec.joint(thumb0_joint(side))
         if j is None:

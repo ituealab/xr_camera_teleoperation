@@ -44,10 +44,17 @@ turning it OFF opts into head turning.
 
 ## Geometry and motion
 
+The follow-up [thumb zero and physical-limit audit](DEX3_LIMIT_AUDIT.md) distinguishes the locally inferred
+1.10 rad model offset from Unitree's direct DDS example. The former −1.4917 index target is inside the URDF
+**after that assumed conversion**, but outside the SDK's direct `±1.05` command range. Hardware safety of a
+limit-changing correction remains unverified; the audit records the exact calibration dependency and private
+FK under both coordinate interpretations. It does not establish working live index contact.
+
 The seven motor targets are `thumb_0, thumb_1, thumb_2, middle_0, middle_1, index_0, index_1`. Inspecting the physical
 left/right joints shows the same thumb opposition sign (`thumb_0`, hinge axis +y), with the other six signs
-mirrored. `sim/dex3.py` supplies the existing hardware thumb zero offset of −1.10 radians. Using URDF thumb
-angles without that correction would send the thumb toward the wrong finger.
+mirrored. `sim/dex3.py` supplies the locally inferred thumb zero offset of −1.10 radians. Using URDF thumb
+angles without that correction disagrees with the geometry inferred from the locally taught poses; the audit
+above explains why this does not establish the SDK's physical zero.
 
 The upstream SONIC G1/Dex3 model is used for independent left/right MuJoCo IK. Solves intersect its hardware-zero
 joint ranges with the **actual deployment clamp** from `include/dex3_hands.hpp`, including `thumb_0 >= -1.05`.
