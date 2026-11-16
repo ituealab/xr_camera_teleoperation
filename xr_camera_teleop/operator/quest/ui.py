@@ -150,8 +150,8 @@ def build_layout(p: UiParams = UiParams()) -> dict:
              Item("robot.pause", (0.012, top + 0.104, col, top + 0.148), "Duraklat", "button", True)]
     pages["robot"] = (common + robot, header + [Label("robot.status", (col + 0.015, top, W - 0.012, bottom))])
     for page in ("hareket", "eller"):
-        items, labels = _row_items(page, W, top, bottom - 0.03 if page == "eller" else bottom)
-        extra = [Label("eller.mode", (0.015, bottom - 0.03, W - 0.015, bottom))] if page == "eller" else []
+        items, labels = _row_items(page, W, top, bottom - 0.06 if page == "eller" else bottom)
+        extra = [Label("eller.mode", (0.015, bottom - 0.06, W - 0.015, bottom))] if page == "eller" else []
         pages[page] = (common + items, header + labels + extra)
     vw = (W - 0.024) / len(VIEWS)
     views = [Item(f"view.{v}", (0.012 + n * vw + 0.004, top + 0.01, 0.012 + (n + 1) * vw - 0.004, top + 0.07),
@@ -599,7 +599,10 @@ class Panel:
             return lines
         if label_id == "eller.mode":
             mode = MODE_LABELS.get(st.operator.get("mode"), "—") if ok else "—"
-            return [f"Mod: {mode}  ·  Giriş: {self._devices()}"]
+            return [f"Mod: {mode}  ·  Giriş: {self._devices()}",
+                    "Tetik: yumruk · Grip: işaret · B/Y: orta pinch",
+                    "+Tetik: diğer parmak kapalı · B/Y öncelikli",
+                    "A+B / X+Y: yön · İkisi 0.5 s: durdur"]
         if label_id == "goruntu.note":
             return ["Robot kamerası (stereo).", "Ego: önde pencere, İmmersif: tüm görüş."]
         if label_id == "sistem.rates":

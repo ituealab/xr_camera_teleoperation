@@ -3,9 +3,9 @@ import numpy as np
 import pytest
 
 from xr_camera_teleop.fullbody.arms import HandMode
-from xr_camera_teleop.fullbody.hands import FingerTargets, HandsParams
+from xr_camera_teleop.fullbody.hands import FingerTargets, HandsParams, controller_target
 from xr_camera_teleop.fullbody.settings import OperatorSettings
-from xr_camera_teleop.fullbody.xr_frame import SIDES, Hand, Stamp
+from xr_camera_teleop.fullbody.xr_frame import SIDES, Controller, Hand, Stamp
 from xr_camera_teleop.operator.hand_geometry import neutral_hand_rotation
 from xr_camera_teleop.operator.mano_to_webxr import mano21_to_webxr25
 from xr_camera_teleop.operator.synthetic_stream import canonical_hand_mano21
@@ -119,3 +119,82 @@ def test_without_retarget_tracked_hands_rest_and_triggers_still_close():
     ctrl = {"right": SimpleNamespace(trigger=1.0)}
     out = ft.step(2.0, hands, {"left": HandMode.TRACKED, "right": HandMode.CONTROLLER}, OperatorSettings(), ctrl)
     assert np.allclose(out.right, p.closed_of("right")) and np.allclose(out.left, p.rest_of("left"))
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_controller_pinch_chords_and_release(side):
+    """Every held chord is memoryless, including releasing pinch while the trigger remains held."""
+    from dataclasses import replace
+    p = HandsParams(retarget=False, max_rate_rad_s=8.0)
+    ft = FingerTargets(p)
+    modes = {s: HandMode.CONTROLLER for s in SIDES}
+    hs = {s: Hand() for s in SIDES}
+    t = 0.0
+    previous = p.rest_of(side)
+    for control in (Controller(squeeze=1), Controller(trigger=1, squeeze=1), Controller(trigger=1),
+                    Controller(trigger=1, b=True), Controller(b=True), Controller(squeeze=1, b=True),
+                    Controller(squeeze=1), Controller(), Controller(trigger=1, squeeze=1, b=True), Controller()):
+        for _ in range(70):
+            t += DT
+            out = ft.step(t, hs, modes, S, {side: control})
+            actual = getattr(out, side)
+            assert np.max(np.abs(actual - previous)) <= p.max_rate_rad_s * DT + 1e-9
+            previous = actual
+        np.testing.assert_allclose(actual, controller_target(p, side, control), atol=1e-9)
+        other = "right" if side == "left" else "left"
+        np.testing.assert_allclose(getattr(out, other), p.rest_of(other))
+    for finger, control, active, unused in (
+            ("index", Controller(squeeze=1), [0, 1, 2, 5, 6], [3, 4]),
+            ("middle", Controller(b=True), [0, 1, 2, 3, 4], [5, 6])):
+        for trigger in (0, 0.3, 1):
+            q = controller_target(p, side, replace(control, trigger=trigger))
+            np.testing.assert_allclose(q[active], p.pinch_of(side, finger)[active])
+            base = p.rest_of(side) + trigger * (p.closed_of(side) - p.rest_of(side))
+            np.testing.assert_allclose(q[unused], base[unused])
+
+
+def test_pinch_priority_is_middle_independent_of_button_order():
+    p = HandsParams()
+    for side in SIDES:
+        for trigger in (0, 0.5, 1):
+            middle = controller_target(p, side, Controller(trigger=trigger, b=True))
+            for grip in (0, 0.2, 0.99, 1):
+                np.testing.assert_array_equal(
+                    controller_target(p, side, Controller(trigger=trigger, squeeze=grip, b=True)), middle)
+
+
+def test_controller_mirror_analog_bounds_and_gesture_modifier():
+    from itertools import product
+    p = HandsParams()
+    mirror = np.array([1, -1, -1, -1, -1, -1, -1])
+    for trigger, grip, b in product((0, 0.3, 1), (0, 0.4, 1), (False, True)):
+        c = Controller(trigger=trigger, squeeze=grip, b=b)
+        np.testing.assert_allclose(controller_target(p, "right", c), controller_target(p, "left", c) * mirror)
+    np.testing.assert_allclose(controller_target(p, "left", Controller(trigger=2, squeeze=-1)), p.closed_of("left"))
+    np.testing.assert_allclose(controller_target(p, "left", Controller(trigger=float("nan"))), p.rest_of("left"))
+    np.testing.assert_allclose(controller_target(p, "left", Controller(a=True, b=True)), p.rest_of("left"))
+    for bad in ([0] * 6, [float("nan")] * 7):
+        with pytest.raises(ValueError):
+            HandsParams.from_config({"index_pinch": bad})
+
+
+def test_controller_grasps_obey_fingers_off_and_park_without_latching():
+    p = HandsParams(retarget=False, max_rate_rad_s=1e3)
+    ft = FingerTargets(p)
+    modes = {s: HandMode.PARKED for s in SIDES}
+    hs = {s: Hand() for s in SIDES}
+    ctrls = {s: Controller(b=True, trigger=1, squeeze=1) for s in SIDES}
+    for tick in range(1, 10):
+        out = ft.step(tick * DT, hs, modes, S, ctrls)
+    for s in SIDES:
+        np.testing.assert_allclose(getattr(out, s), controller_target(p, s, ctrls[s]))
+    tick = 10
+    for settings, controllers in ((S.with_value("fingers", False), ctrls), (S, {})):
+        for _ in range(10):
+            ft.step(tick * DT, hs, modes, S, ctrls)
+            tick += 1
+        for _ in range(10):
+            out = ft.step(tick * DT, hs, modes, settings, controllers)
+            tick += 1
+        for s in SIDES:
+            np.testing.assert_allclose(getattr(out, s), p.rest_of(s))

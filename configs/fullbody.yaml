@@ -77,7 +77,7 @@ quest:
   gestures:                      # fullbody/gestures.py
     hold_s: 1.0                  # A/X held: calibrate + engage
     short_s: 0.5                 # A/X shorter: pause / resume
-    stop_s: 0.5                  # both grips + a trigger: STOP
+    stop_s: 0.5                  # both face-button pairs (A+B+X+Y): freeze; grasp chords never STOP
     dropout_s: 3.0               # an A/X hold survives the controller dropping out (seen on the Quest 3S while X held)
   mode:                          # fullbody/operator_mode.py (WALK while a controller is held, else HANDS)
     confirm_s: 0.1
@@ -187,6 +187,9 @@ quest:
                                  # <= 0.11 m ahead of the pelvis (clear of a table in reach), >= 3.8 cm from the thighs
                                  # over a +-0.6 rad hip swing (tests/test_fullbody_park_pose.py)
   hands:                         # fullbody/hands.py
+    # Trigger: full close (analog). Side grip: index pinch. B/Y: middle pinch, wins over grip.
+    # Trigger + pinch keeps the other finger closed. Release opens; A+B / X+Y is heading, not pinch.
+    # Pinch geometry defaults are solved with tools/dex3_grasps.py --fit (4 mm tip gap, physical hand signs).
     rest: *hands_open
     closed:                      # a controller's trigger held fully: fingers curled in, the thumb flexed between them
       left: [-1.10, 0.69, 1.54, -1.25, -1.45, -1.25, -1.45]    # thumb_0 = the open pose's: closing only flexes

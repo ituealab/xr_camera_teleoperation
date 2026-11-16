@@ -64,7 +64,7 @@ Tasarım bunları zorlaştırmayacak şekilde yapılır (bkz. §12).
 | D5 | **Yürüme thumbstick'ten:** sol stick yürütür, sağ stick'in x'i robotu döndürür (tam itince 60°/s; tek kontrolcüde onun stick'i yürütür, dönüş yok). Stick boşken mode `IDLE`. ELLER modunda ek olarak operatörün kendi adımları (D15). | `speed<=0`, "modun varsayılan hızı" anlamına gelir; dur komutu değildir. |
 | D6 | **Robot yönü kafa yaw'ından gelir.** Mutlak ve kalibre edilmiş; histerezisli, hız sınırlı, kademeli. Bir kilit butonu vardır. Sağ stick heading'e doğrudan eklenir (kilitliyken de; ψ_body'ye değil). | Etrafa bakmak robotu döndürmemeli. Facing'deki her float değişikliği yeniden planlama tetikler. |
 | D7 | **Çömelme dururken ve kademelidir** (planner mode 4 + `height`). Operatör yere kadar inerse (düşüş > 0.55 m, 0.5 s) **KNEEL** (planner mode 5, iki diz): SONIC dizlerinin üstünden öne eğilip elleri yere getirir; squat'ı getiremez (en alçak squat'ta eller yerden ≥ 0.34 m). Kollar diz çökerken genişletilmiş sınırlarla (`arms.py`). | Stok SONIC'te çömelerek yürüme yoktur; `height` sadece statik modlarda çalışır. |
-| D8 | **İki çalışma modu, operatörün elinden çıkar (kullanıcı kararı, 2026-11-12).** **YÜRÜME:** en az bir fiziksel kontrolcü takipteyse. Stick (hangi kontrolcüdeyse) yürütür (sol yürür, sağ döndürür). **ELLER:** hiç kontrolcü yoksa. Takip edilen her el aynalanır (TRACKED), takip edilmeyen taraf PARKED; yürüme IDLE. Geçişler park↔takip rampalarıyla (§5) yumuşar. **Kumandayla kol (ayar `controller_arms`, varsayılan açık, kullanıcı kararı 2026-11-13):** YÜRÜME'de kollar kontrolcüleri izler; tetik basılı tutuldukça o taraftaki Dex3 eli yumruğa kapanır (analog), bırakınca açılır (`hands.py` `closed`). Tetiğin başka görevi yok (STOP: iki grip + tetik). Bilek pozu target-ray'den; stick yürütmeye devam eder (yürürken taşıma). Quest 3S Quest Browser karışık el+kontrolcü vermiyor (P0 §6); kural buna dayanıklı: platform verirse de kontrolcü varken kollar park kalır. | Tek kontrolcü yürümeye yeter; yürürken kollar sabit, bırakınca eller hemen devam eder. |
+| D8 | **İki çalışma modu, operatörün elinden çıkar (kullanıcı kararı, 2026-11-12).** **YÜRÜME:** en az bir fiziksel kontrolcü takipteyse. Stick (hangi kontrolcüdeyse) yürütür (sol yürür, sağ döndürür). **ELLER:** hiç kontrolcü yoksa. Takip edilen her el aynalanır (TRACKED), takip edilmeyen taraf PARKED; yürüme IDLE. Geçişler park↔takip rampalarıyla (§5) yumuşar. **Kumandayla kol (ayar `controller_arms`, varsayılan açık, kullanıcı kararı 2026-11-13):** YÜRÜME'de kollar kontrolcüleri izler; tetik basılı tutuldukça o taraftaki Dex3 eli yumruğa kapanır (analog), bırakınca açılır (`hands.py` `closed`). Tetiğin başka görevi yok (STOP: A+B+X+Y). Bilek pozu target-ray'den; stick yürütmeye devam eder (yürürken taşıma). Quest 3S Quest Browser karışık el+kontrolcü vermiyor (P0 §6); kural buna dayanıklı: platform verirse de kontrolcü varken kollar park kalır. | Tek kontrolcü yürümeye yeter; yürürken kollar sabit, bırakınca eller hemen devam eder. |
 | D9 | **Bilek hedefleri sanal operatör gövdesine göre tanımlanır.** Gövde hedefiyle aynı frame kullanılır. | Eğilme hem gövdeye hem kola iki kez yansımaz. |
 | D10 | **Upstream kopyalanmaz ve yamalanmaz.** SONIC kaynağı, modeller ve binary bir config yolu ve manifest (commit + sha256) ile referanslanır. | Tasarım borcu olmaz, güncelleme tek yerden yapılır. |
 | D11 | **Sim ve gerçek robotta aynı süreç grafiği çalışır.** Fark sadece DDS ucu, yani MuJoCo köprüsü ya da robot. | İleride PC2'ye taşımak sadece config değişikliği olur. |
@@ -240,8 +240,11 @@ DISCONNECTED ─(SONIC hazır + Quest bağlı)→ STANDBY ─(kalibrasyon)→ AC
 | Thumbstick | Yürüme |
 | A/X 1 s basılı | Kalibre ol / ACTIVE'e geç |
 | A/X kısa | Pause / devam |
-| B/Y | Heading kilidi aç/kapa |
-| Tetik/grip | Kullanılmıyor; ileride park edilen elin kavraması için ayrılmış |
+| Aynı kontrolcüde A+B / X+Y | Heading kilidi aç/kapa; A/X kalibre/duraklat isteğini tüketir |
+| Tetik | Tam kapat (analog), bırakınca aç |
+| Yan grip / B/Y | Başparmak–işaret / başparmak–orta pinch; ikisinde B/Y öncelikli |
+| Tetik + pinch | Diğer parmak kapalı, başparmak seçili parmağa dönük |
+| A+B+X+Y 0.5 s | Dondur (duraklatma; SONIC çalışır) |
 
 ## 6a. Headset arayüzü (`operator/quest/ui.py`)
 
@@ -271,7 +274,7 @@ DISCONNECTED ─(SONIC hazır + Quest bağlı)→ STANDBY ─(kalibrasyon)→ AC
 **Kurallar:**
 - Panel ayarları `configs/fullbody.yaml` varsayılanlarının üstüne çalışma zamanında yazılır ve log'a girer.
 - Kalıcı varsayılanlar sadece config'ten değişir.
-- Kısa yol butonları (§6) panelden bağımsız çalışır. `Durdur` hem panelde hem bir kontrolcü kombinasyonunda vardır (iki grip + tetik 0.5 s).
+- Kısa yol butonları (§6) panelden bağımsız çalışır. `Durdur` hem panelde hem bir kontrolcü kombinasyonunda vardır (A+B+X+Y 0.5 s).
 
 ## 7. Simülasyon ortamı
 

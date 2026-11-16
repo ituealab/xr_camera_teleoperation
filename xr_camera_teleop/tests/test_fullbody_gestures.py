@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 import numpy as np
+import pytest
 
 from xr_camera_teleop.fullbody.frames import pose
 from xr_camera_teleop.fullbody.gestures import Gesture, Gestures
@@ -83,15 +84,62 @@ def test_hold_survives_the_quest_dropout_but_not_a_lost_controller():
 
 def test_lock_edge_and_stop_combo():
     g, st = Gestures(), Stream()
-    ev = play(g, st, 10, pads={"left": {"b": True}, "right": {}})
+    ev = play(g, st, 10, pads={"left": {"a": True, "b": True}, "right": {}})
     assert [x for _, x in ev] == [Gesture.LOCK_TOGGLE]
-    combo = {"left": {"squeeze_press": True}, "right": {"squeeze_press": True, "trigger_press": True}}
+    combo = {s: {"a": True, "b": True} for s in SIDES}
     ev = play(g, st, 20, pads=combo)
     assert ev == []                                                          # 0.4 s
     ev = play(g, st, 20, pads=combo)
     assert [x for _, x in ev] == [Gesture.STOP]
-    one = {"right": {"squeeze_press": True, "trigger_press": True}}
-    assert play(Gestures(), Stream(), 50, pads=one) == []                    # needs both controllers
+    one = {"right": {"a": True, "b": True}}
+    assert [x for _, x in play(Gestures(), Stream(), 70, pads=one)] == [Gesture.LOCK_TOGGLE]
+
+
+@pytest.mark.parametrize("left", range(8))
+@pytest.mark.parametrize("right", range(8))
+def test_every_two_hand_grasp_chord_is_free_of_safety_gestures(left, right):
+    def buttons(bits):
+        return dict(trigger=float(bool(bits & 1)), trigger_press=bool(bits & 1),
+                    squeeze=float(bool(bits & 2)), squeeze_press=bool(bits & 2), b=bool(bits & 4))
+    g, st = Gestures(), Stream()
+    assert play(g, st, 80, pads={"left": buttons(left), "right": buttons(right)}) == []
+    assert play(g, st, 10, pads=BOTH) == []
+
+
+@pytest.mark.parametrize("release_b_first", (True, False))
+def test_heading_chord_consumes_calibrate_and_pause_until_a_release(release_b_first):
+    g, st = Gestures(), Stream()
+    play(g, st, 10, pads=X)  # A/X begins first; the chord cancels its pending pause/calibration
+    out = play(g, st, 80, pads={"left": {"a": True, "b": True}, "right": {}})
+    assert [x for _, x in out] == [Gesture.LOCK_TOGGLE]
+    assert not g.holding_calibrate and g.calibrate_progress(st.t) is None
+    tail = {"a": True} if release_b_first else {"b": True}
+    assert play(g, st, 80, pads={"left": tail, "right": {}}) == []
+    assert play(g, st, 10, pads=BOTH) == []
+    out = play(g, st, 10, pads=X) + play(g, st, 10, pads=BOTH)
+    assert [x for _, x in out] == [Gesture.PAUSE_TOGGLE]
+
+
+def test_stop_has_priority_and_requires_fresh_two_hand_face_chord():
+    chord = {s: {"a": True, "b": True} for s in SIDES}
+    g, st = Gestures(), Stream()
+    assert [x for _, x in play(g, st, 100, pads=chord)] == [Gesture.STOP]
+    assert play(g, st, 80, pads=A) == []  # release other buttons while A remains held: no calibration
+    assert play(g, st, 10, pads=BOTH) == []
+    assert [x for _, x in play(g, st, 40, pads=chord)] == [Gesture.STOP]
+    g, st = Gestures(), Stream()
+    play(g, st, 10, pads=chord)
+    assert play(g, st, 40, pads=chord, dropout=True) == []
+    assert g.step(st.t + 1, None) == ()
+
+
+def test_consumed_face_chord_does_not_calibrate_after_a_controller_dropout():
+    g, st = Gestures(), Stream()
+    play(g, st, 10, pads={s: {"a": True, "b": True} for s in SIDES})
+    assert play(g, st, 100, pads={}, dropout=True) == []
+    assert play(g, st, 100, pads={s: {"a": True} for s in SIDES}) == []
+    assert play(g, st, 10, pads=BOTH) == []
+    assert [x for _, x in play(g, st, 70, pads=A)] == [Gesture.CALIBRATE]
 
 
 def test_mode_selector():

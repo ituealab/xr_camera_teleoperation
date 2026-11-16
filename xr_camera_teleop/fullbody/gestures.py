@@ -2,11 +2,11 @@
 
   A/X held hold_s            CALIBRATE   (the source calibrates on the last second and engages)
   A/X released < short_s     PAUSE_TOGGLE
-  B/Y pressed                LOCK_TOGGLE (heading lock)
-  both grips + a trigger,    STOP        (freeze: the operator's pause, like the panel's Durdur; SONIC keeps running)
+  A+B or X+Y pressed         LOCK_TOGGLE (heading lock; consumes A/X until release)
+  A+B+X+Y,                   STOP        (freeze: the operator's pause, like the panel's Durdur; SONIC keeps running)
   held stop_s
-The trigger itself closes that side's hand (hands.py), it is no gesture.
-A and X are one button for this purpose (either controller), so are B and Y. Each gesture fires once per press.
+Trigger, grip and B/Y alone are grasps (hands.py), never a STOP gesture, even on both controllers together.
+A and X are one calibration button for this purpose. Each gesture fires once per press.
 In HANDS mode there are no buttons; the headset panel covers those actions.
 
 Freshness: a button counts on a fresh controller (sample age <= controller_timeout_s). One exception, measured on the
@@ -55,7 +55,8 @@ class Gestures:
         self.controller_timeout_s, self.hand_timeout_s = controller_timeout_s, hand_timeout_s
         self._a_since: Optional[float] = None    # A/X down since
         self._a_fired = False
-        self._b_down = False
+        self._lock_down = False
+        self._a_consumed = False               # a face-button chord cannot become calibrate/pause on release
         self._stop_since: Optional[float] = None
         self._stop_fired = False
 
@@ -87,12 +88,14 @@ class Gestures:
     def step(self, now: float, frame: Optional[XRFrame]) -> tuple:
         """The gestures of this tick."""
         if frame is None:
-            self._a_since, self._b_down, self._stop_since = None, False, None
+            self._a_since, self._lock_down, self._stop_since = None, False, None
+            self._a_consumed, self._stop_fired = False, False
             return ()
         live = [frame.controllers[s] for s in SIDES if frame.controllers[s].stamp.fresh(now, self.controller_timeout_s)]
         out = []
 
-        stop = len(live) == 2 and all(c.squeeze_press for c in live) and any(c.trigger_press for c in live)
+        chords = [c.a and c.b for c in live]
+        stop = len(live) == 2 and all(chords)
         if not stop:
             self._stop_since, self._stop_fired = None, False
         elif self._stop_since is None:
@@ -102,6 +105,18 @@ class Gestures:
             out.append(Gesture.STOP)
 
         a = self._a_state(now, frame)
+        lock = any(chords)
+        if lock:
+            self._a_consumed = True
+            self._a_since, self._a_fired = None, False
+        if lock and not self._lock_down and not stop:
+            out.append(Gesture.LOCK_TOGGLE)
+        self._lock_down = lock
+
+        if self._a_consumed:
+            if a == "up":
+                self._a_consumed = False
+            return tuple(out)
         if a == "down":
             if self._a_since is None:
                 self._a_since, self._a_fired = now, False
@@ -113,8 +128,4 @@ class Gestures:
                 out.append(Gesture.PAUSE_TOGGLE)
             self._a_since = None
 
-        b = any(c.b for c in live)
-        if b and not self._b_down:
-            out.append(Gesture.LOCK_TOGGLE)
-        self._b_down = b
         return tuple(out)

@@ -248,7 +248,7 @@ olan devralır. Aynı headset'in Wi-Fi kopması sonrası yarım açık soketi de
   `calibrating` doldurur; node değiştirmeden yayınlar ve log'a yazar. Panelin "Mod" ve şeridin "KİLİT"i buradan.
 - `quest_source.py` panel eylemlerini olaya çevirir (CALIBRATE → kalibre + ENGAGE, START/STOP/PAUSE/RESUME aynen);
   SET'i node uygular, kaynak `OperatorData.settings`'i okur.
-- Hareket sayfasındaki "Yön kilidi" satırı **ayarı** gösterir; B/Y ya da çömelme kilidi değiştirdiyse geçerli kilit
+- Hareket sayfasındaki "Yön kilidi" satırı **ayarı** gösterir; A+B / X+Y ya da çömelme kilidi değiştirdiyse geçerli kilit
   şeritte ve Robot sayfasında (`status.heading_lock`) görünür. Kaynağın kuralı "son yazan kazanır": düğmeye basmak
   ayarı değiştirir ve kilit ona uyar.
 
