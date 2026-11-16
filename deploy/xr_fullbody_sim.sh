@@ -58,11 +58,13 @@ launch() {
   tmux_new_session -d -s "$PREFIX-$name" -c "$REPO" -x 200 -y 50 "bash -c $(printf '%q' "set -o pipefail; $cmd")"
 }
 stop_one() {
-  local name=$1 pid
+  local name=$1 pid timeout_s=10
+  # A deep SONIC bend needs up to 12 s to recover before node exit.
+  [[ "$name" == node ]] && timeout_s=20
   running "$name" || return 0
   pid=$(tmux display-message -p -t "=$PREFIX-$name:" '#{pane_pid}')
   pkill -INT -P "$pid" 2>/dev/null || true
-  for ((i=0; i<10; i++)); do running "$name" || return 0; sleep 1; done
+  for ((i=0; i<timeout_s; i++)); do running "$name" || return 0; sleep 1; done
   tmux kill-session -t "=$PREFIX-$name"
 }
 wait_log() {   # wait_log name pattern seconds
