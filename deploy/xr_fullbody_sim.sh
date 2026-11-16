@@ -189,7 +189,7 @@ case "${1:-}" in
   1. Quest: open $QUEST_URL and press Enter VR. You see the robot's camera.
   2. Press a thumbstick for the panel: Başlat, then stand straight and look ahead and press Kalibre et ve devral
      (or hold A for 1 s). Walk with the stick; put the controllers down to use your hands.
-  3. End: DURDUR on the panel (or both grips + trigger). Shut everything down: $0 stop
+  3. End: DURDUR on the panel (or A+B+X+Y held 0.5 s). Shut everything down: $0 stop
 
 EOF
     ;;
