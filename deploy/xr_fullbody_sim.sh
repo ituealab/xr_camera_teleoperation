@@ -160,7 +160,7 @@ start_stack() {
         "$QUEST_HEALTH" >&2
     else
       local cam=()
-      ((cameras)) && cam=(--camera tcp://127.0.0.1:5605 --view immersive)
+      ((cameras)) && cam=(--camera tcp://127.0.0.1:5605 --view ego)
       launch quest "$QUEST_PY" -u -m xr_camera_teleop.operator.quest.server "${cam[@]}"
       wait_log quest 'Quest browser' 60
     fi

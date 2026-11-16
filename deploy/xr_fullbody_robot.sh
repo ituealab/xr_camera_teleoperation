@@ -73,7 +73,7 @@ start() {
     if curl -fsS --max-time 2 "$QUEST_HEALTH" >/dev/null 2>&1; then
       printf 'Başka bir Quest sunucusu %s adresinde cevap veriyor; bizimki başlatılmadı.\n' "$QUEST_HEALTH" >&2
     else
-      launch quest "$QUEST_PY" -u -m xr_camera_teleop.operator.quest.server --camera tcp://127.0.0.1:5605 --view immersive
+      launch quest "$QUEST_PY" -u -m xr_camera_teleop.operator.quest.server --camera tcp://127.0.0.1:5605 --view ego
       wait_log quest 'Quest browser' 60
     fi
   fi
