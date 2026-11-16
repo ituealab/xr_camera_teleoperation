@@ -260,10 +260,10 @@ class QuestSource:
         else:
             base = loco.base
         arms = self.arms.step(now, f.hands, mode, post.shoulders, post.torso_lean, s,
-                              low=post.crouch is Crouch.KNEEL, controllers=ctrls)
+                              low=post.crouch is Crouch.BEND, controllers=ctrls)
         hands = self.fingers.step(now, f.hands, arms.modes, s, ctrls)
         self._out = {"hand_left": arms.modes["left"].value, "hand_right": arms.modes["right"].value,
-                     "crouch": post.crouch.value, "body_turning": h.turning,
+                     "crouch": post.crouch.value, "floor_bend": round(post.floor_bend, 4), "body_turning": h.turning,
                      "stepping": steps.walking, "steps": self.stepping.steps, "op_walking": steps.moving,
                      "lean_pitch_deg": round(float(np.degrees(post.pitch)), 1),
                      "lean_roll_deg": round(float(np.degrees(post.roll)), 1)}

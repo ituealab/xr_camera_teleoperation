@@ -22,13 +22,10 @@ estimate behind, and the hands, measured in that frame, swung behind the robot.)
 projected onto the boundary. Afterwards velocity limits (max_lin, max_ang) bound every output; ramps and limits
 integrate at most operator/filters.MAX_STEP_DT per step, so a stalled loop never turns into a jump.
 
-Kneeling (posture KNEEL, `low`): the operator is down at the floor and SONIC bends forward over its knees, so the
-reach, the height floor and the scale widen to kneel_reach_m, kneel_z_min_m and kneel_scale: the wrist targets SONIC
-needs to bring the hands to the floor lie ~0.6 m from the shoulders and ~0.25 m below the pelvis (sim, x ~0.45 m),
-beyond a human arm at the standing scale. The wrist origin and the hand point are boxed in the pelvis frame
-(x <= kneel_x_max_m, resp. + hand_point_m; z >= kneel_z_min_m; |y| <= kneel_y_max_m): SONIC answers lower or farther
-targets by pitching the pelvis further, and past ~0.47 m / -0.28 m (or a hand far out to the side) it dives onto its
-face (sim). Leaving the kneel, the normal limits pull the hands back up (rate limited).
+Floor reaching (`low`): keep the physical shoulder-to-wrist reach and operator scale.
+Only the pelvis-frame height floor relaxes. A floor-reaching whole-body backend must
+supply the hip/pelvis motion; making a 0.37 m arm target 0.70 m away cannot do that.
+Legacy kneel parameters and `kneel_box` remain readable for old configurations.
 
 Per side (HandMode):
   TRACKED     HANDS mode, arm tracking on, the hand fresh: the mapped target. Entered with a half-cosine ramp from the
@@ -86,7 +83,9 @@ class ArmsParams:
     hand_point_m: float = 0.10                  # hand point along the wrist link's x (toward the fingers)
     hand_radius_m: float = 0.12                 # and the hand point this far
     z_min_m: float = -0.15                      # wrist height floor in the pelvis frame (clear of hips and thighs)
-    kneel_scale: float = 1.0                    # kneeling (posture KNEEL): operator -> robot scale,
+    floor_z_min_m: float = -0.45                # pelvis-frame wrist floor during a forward bend
+    # Legacy kneel configuration keys; low=True now preserves physical arm length.
+    kneel_scale: float = 1.0
     kneel_reach_m: float = 0.70                 # reach from the shoulder,
     kneel_z_min_m: float = -0.27                # and height floor (pelvis frame; the floor: ~-0.26 at x 0.45 m)
     kneel_x_max_m: float = 0.47                 # and forward limit (pelvis frame): beyond, SONIC dives forward
@@ -289,11 +288,11 @@ class Arms:
     def step(self, now: float, hands: dict, mode: OperatorMode, shoulders_F, torso_lean,
              settings: OperatorSettings, low: bool = False, controllers: Optional[dict] = None) -> ArmsOut:
         """`hands`: the frame's Hand per side; `shoulders_F`: operator shoulder frame (posture.py); `torso_lean`:
-        torso_link pose in the pelvis frame the wrists are placed in; `low`: kneeling (the widened limits);
+        torso_link pose in the pelvis frame the wrists are placed in; `low`: floor bend (physical arm reach, lower height floor);
         `controllers`: the fresh controllers by side (CONTROLLER mode)."""
         p = self.p
-        scale, reach, z_min = (p.kneel_scale, p.kneel_reach_m, p.kneel_z_min_m) if low else (p.scale, p.reach_m,
-                                                                                               p.z_min_m)
+        scale, reach = p.scale, p.reach_m
+        z_min = p.floor_z_min_m if low else p.z_min_m
         goals = {}
         for s, st in self.sides.items():
             want, sample = self._source(now, s, hands, controllers or {}, mode, settings)
@@ -321,8 +320,6 @@ class Arms:
             else:
                 g = np.asarray(torso_lean, dtype=float) @ st.local
                 g[2, 3] = max(g[2, 3], z_min)
-                if low:
-                    g = kneel_box(g, p)
                 goals[s] = g
         if all(self.sides[s].mode is not HandMode.PARKED for s in SIDES):
             goals["left"], goals["right"] = separate(goals["left"], goals["right"], p.wrist_gap_m)

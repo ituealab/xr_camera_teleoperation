@@ -1,0 +1,6 @@
+# Optional independent floor-reach demo, installed into data/sonic-sim-venv.
+# Existing SONIC simulation setup supplies numpy, scipy and PyYAML.
+osqp==1.1.3
+onnxruntime==1.23.2
+pillow==12.3.0
+pytest==9.2.0

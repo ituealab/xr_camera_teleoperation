@@ -73,7 +73,7 @@ def test_command_gain_limits_and_rate():
     out = run(post, [Pose(lean_pitch=D(40))] * 100)
     cmd = [rotation_angle(np.eye(3), o.torso[:3, :3]) for o in out]
     assert max(np.diff(cmd)) <= P.rate_rad_s * DT + 1e-9                     # rate limited
-    assert cmd[-1] == pytest.approx(D(P.pitch_fwd_max_deg), abs=1e-6)       # clamped at the waist limit
+    assert cmd[-1] == pytest.approx(min(0.52, D(P.pitch_fwd_max_deg)), abs=1e-6)       # clamped at the waist limit
     half = OperatorSettings().with_value("lean_gain", 0.5)
     o = run(calibrated(), [Pose(lean_pitch=D(20))] * 100, settings=half)[-1]
     assert rotation_angle(np.eye(3), o.torso[:3, :3]) == pytest.approx(D(10), abs=1e-6)
@@ -106,7 +106,7 @@ def test_operator_frame_leans_only_as_far_as_the_robot_torso():
     assert rotation_angle(o.shoulders[:3, :3], np.eye(3)) == pytest.approx(P.rate_rad_s * DT, abs=1e-6)
     o = run(calibrated(), [Pose(lean_pitch=D(60))] * 150)[-1]                # past the waist limit
     assert o.pitch == pytest.approx(D(60), abs=1e-6)
-    assert rotation_angle(o.shoulders[:3, :3], np.eye(3)) == pytest.approx(D(P.pitch_fwd_max_deg), abs=1e-6)
+    assert rotation_angle(o.shoulders[:3, :3], np.eye(3)) == pytest.approx(min(0.52, D(P.pitch_fwd_max_deg)), abs=1e-6)
     o = run(calibrated(), [Pose(lean_pitch=D(20))] * 75, settings=OperatorSettings(lean_gain=0.0))[-1]
     assert rotation_angle(o.shoulders[:3, :3], np.eye(3)) < 1e-9             # lean off: an upright frame
 
@@ -161,21 +161,47 @@ def test_from_config_takes_a_posture_entry_for_the_torso():
         PostureParams.from_config({"gainz": 1.0})
 
 
-def test_going_down_to_the_floor_kneels_and_coming_up_rises():
+def test_deep_forward_bend_requests_own_backend_and_never_kneels():
     post = calibrated()
-    out = run(post, crouch_poses(0.0, 1.0) + crouch_poses(0.40, 1.0) + crouch_poses(0.70, 1.2))
-    assert out[100].crouch is Crouch.SQUAT
-    k = next(i for i, o in enumerate(out) if o.crouch is Crouch.KNEEL)
-    t_deep = next(i for i, o in enumerate(out) if o.drop > P.kneel_enter_m)
-    assert (k - t_deep) * DT == pytest.approx(P.kneel_hold_s, abs=0.05)
-    end = out[-1]
-    assert end.legs.mode.name == "KNEEL" and end.height is None and end.walk_blocked
-    still = run(post, crouch_poses(0.45, 1.0), t0=10.0)                    # between exit 0.40 and enter 0.55
-    assert all(o.crouch is Crouch.KNEEL for o in still)
-    up = run(post, crouch_poses(0.0, 3.0), t0=20.0)
-    assert up[0].crouch is Crouch.RISING and up[0].legs.mode.name == "IDLE"
-    k = next(i for i, o in enumerate(up) if o.crouch is Crouch.STAND)
-    assert k * DT == pytest.approx(P.kneel_rise_s, abs=0.03)
+    out = run(post, crouch_poses(0.0, 1.0) + crouch_poses(0.35, 8.0, D(60)))
+    assert all(o.crouch is not Crouch.KNEEL for o in out)
+    assert out[-1].crouch is Crouch.BEND and out[-1].floor_bend == pytest.approx(1.)
+    # Planner fallback remains explicit squat; it does not claim control over pelvis pitch.
+    assert out[-1].legs.mode.name == "SQUAT" and out[-1].walk_blocked
+    assert np.max(np.diff([o.floor_bend for o in out])) <= P.floor_rate_s * DT + 1e-9
+    up = run(post, crouch_poses(0.0, 7.0), t0=10.)
+    assert up[0].crouch is Crouch.RISING and up[0].walk_blocked
+    assert next(o for o in up if o.crouch is Crouch.STAND).floor_bend < 1e-6
+
+
+def test_deep_vertical_squat_does_not_force_a_forward_bend_or_kneel():
+    out = run(calibrated(), crouch_poses(0.0, 1.0) + crouch_poses(0.70, 5.0))
+    assert out[-1].crouch is Crouch.SQUAT
+    assert out[-1].floor_bend == 0.
+
+
+def test_floor_bend_walk_disabled_and_both_waist_clamps_use_actual_g1_limit():
+    out = run(calibrated(), crouch_poses(0.35, 8.0, D(60)), deflected=True)
+    assert all(o.floor_bend == 0. for o in out)
+    post = calibrated(params=PostureParams(pitch_fwd_max_deg=90., roll_max_deg=90.))
+    out = run(post, [Pose(lean_pitch=D(60))] * 200)
+    assert rotation_angle(np.eye(3), out[-1].torso[:3, :3]) <= .52 + 1e-9
+
+
+def test_floor_demo_request_passes_through_actual_quest_source_and_node():
+    from xr_camera_teleop.tools.floor_reach_demo import operator_requests
+    times, amount, states = operator_requests()
+    assert "bend" in states and "kneel" not in states
+    assert np.all(amount[(times >= 14) & (times < 19)] == 1.)
+    assert amount[-1] == 0. and states[-1] == "stand"
+    assert np.max(np.abs(np.diff(amount))) <= P.floor_rate_s * DT + 1e-9
+
+
+@pytest.mark.parametrize("cfg", [dict(floor_rate_s=0.), dict(floor_hold_s=-1.),
+                                 dict(floor_enter_drop_m=.05), dict(floor_full_drop_m=.2)])
+def test_invalid_floor_parameters_rejected_before_control(cfg):
+    with pytest.raises(ValueError):
+        PostureParams.from_config(cfg)
 
 
 def test_a_squat_alone_never_kneels():
