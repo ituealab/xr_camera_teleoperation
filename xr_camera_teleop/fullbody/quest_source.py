@@ -39,7 +39,7 @@ import numpy as np
 
 from xr_camera_teleop.fullbody.arms import Arms, ArmsParams, HandMode
 from xr_camera_teleop.fullbody.calibration import (Calibration, CalibrationError, CalibrationParams,
-                                                   CalibrationWindow)
+                                                   CalibrationWindow, calibrate)
 from xr_camera_teleop.fullbody.frames import yaw_of, rot_z, wrap_angle
 from xr_camera_teleop.fullbody.gestures import Gesture, GestureParams, Gestures
 from xr_camera_teleop.fullbody.hands import FingerTargets, HandsParams
@@ -173,7 +173,7 @@ class QuestSource:
             self._cal_deadline = max(self._cal_deadline, now)       # retry for as long as A/X is held
         if new_frame:
             try:
-                cal = self.window.calibrate(self._automatic_params())
+                cal = self._reference_candidate()
             except CalibrationError as e:
                 self._cal_error = str(e)
             else:
@@ -193,6 +193,38 @@ class QuestSource:
         return replace(self.p.calibration, min_duration_s=.15, min_samples=5,
                        max_tilt_rad=np.pi, max_pos_std_m=.15, max_yaw_std_rad=np.pi,
                        min_height_m=.4, max_height_m=2.5)
+
+    def _reference_candidate(self):
+        # A headset on the desk still emits head frames. Require actual hand/controller tracking,
+        # and use only recent samples from that tracked interval (not the earlier desk height).
+        frames = self.window.frames
+        if not frames:
+            raise CalibrationError("no frames")
+        latest = frames[-1].t_pub
+        usable = [f for f in frames if latest - f.t_pub <= .4 and any(
+            v.stamp.fresh(f.t_pub, timeout)
+            for sources, timeout in ((f.controllers, self.p.controller_timeout_s),
+                                     (f.hands, self.p.hand_timeout_s)) for v in sources.values())]
+        return calibrate(usable, replace(self._automatic_params(), max_pos_std_m=.025))
+
+    def _learn_higher_reference(self):
+        # Learn a natural higher stance; never learn a crouch as the new zero.
+        # No engage, heading reset or calibration loss is involved.
+        if self.posture.crouch is not Crouch.STAND:
+            return
+        try:
+            candidate = self._reference_candidate()
+        except CalibrationError:
+            return
+        candidate_neck = np.r_[candidate.p0, candidate.h0] + candidate.R_head @ np.array(self.p.posture.neck_in_head)
+        if candidate_neck[2] <= self.posture.n0[2] + .08:
+            return
+        self.cal = candidate
+        self.posture.reset(candidate)
+        self.stepping.reset(self.posture.n0, self.posture.Ln, candidate.h0)
+        self.locomotion.reset()
+        self._post = None
+        self._cal_error = None
 
     def _rebase(self, frame):
         """Move existing references into a recentered XR frame; retain height/drop and engagement."""
@@ -281,7 +313,7 @@ class QuestSource:
         if head_fresh and new_frame:
             if self.cal is None:
                 try:
-                    cal = self.window.calibrate(self._automatic_params())
+                    cal = self._reference_candidate()
                 except CalibrationError:
                     pass
                 else:
@@ -291,6 +323,8 @@ class QuestSource:
                         self._engage_until = None  # reference acquisition never starts the robot
             elif not self.cal.matches(f):
                 self._rebase(f)
+            if self.cal is not None:
+                self._learn_higher_reference()
             self._last_head = f.head.T.copy()
         self._attempt_calibration(now, new_frame and head_fresh)
         if head_fresh:

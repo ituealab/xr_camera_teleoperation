@@ -5,13 +5,16 @@ including a vertical crouch with a level gaze. No planner squat is emitted durin
 Depth controls amplitude, still capped at the same 75% reference. Rise below 7 cm
 releases the bend. Walking and the crouch-enable setting retain their gates.
 
-The tracking reference is acquired automatically from 0.15 s / 5 valid samples;
+The tracking reference is acquired automatically from 0.15 s / 5 valid samples
+with fresh hand/controller tracking (never from an unattended headset on a desk);
 looking down is accepted. A/X hold and **Take control** engage using the existing
 reference, including while crouched. Missing frames never erase it. Session/recenter
 changes transform the reference using the last and new head poses rather than
 requiring another calibration. Actual tracking loss still pauses motion. Reconnects
 cannot reveal unobserved body motion; automatic rebasing maintains the previous drop.
-The first reference uses the current head height; it does not infer an unknown standing height.
+A settled higher neck position (over 8 cm above the reference) updates the reference
+automatically while standing. A crouch never lowers the stored reference. This fixes
+the observed desk-height startup that left the operator 67 cm above their baseline.
 
 The streamed wrist translation envelope is now 80 mm per arm, with joint offsets
 limited to 0.25 rad each / 0.4 rad norm, slewed at 0.4 rad/s. Wrist orientations still

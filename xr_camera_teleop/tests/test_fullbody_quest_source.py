@@ -324,3 +324,25 @@ def test_recenter_transforms_reference_without_losing_bend_or_hand_control():
     assert result.status['crouch'] == 'bend'
     assert result.status['neck_drop_m'] == pytest.approx(before.input.status['neck_drop_m'], abs=.002)
     assert result.status['hand_left'] == result.status['hand_right'] == 'controller'
+
+
+def test_headset_on_desk_does_not_become_standing_reference():
+    sc = Script().hold(2., 'desk', drop=.65, pads={})
+    sc.hold(.01, pads=controller_pads()).ramp(1., 'put on', drop=0.).hold(1., 'wearing')
+    sc.press(1.3, 'take control', a=True).hold(2.)
+    sc.ramp(1., 'crouch', drop=.4).hold(4.)
+    core, ticks = run(sc)
+    assert not any(t.input.ready for t in ticks if t.t < 2.)
+    assert core.source.cal.h0 > 1.5
+    assert ticks[-1].motion is not None and ticks[-1].input.status['crouch'] == 'bend'
+
+
+def test_low_initial_reference_learns_rise_then_allows_crouch():
+    sc = Script().hold(1., 'initially low', drop=.65, pads=controller_pads())
+    sc.ramp(1., 'rise', drop=0.).hold(1., 'natural standing')
+    sc.press(1.3, 'take control', a=True).hold(2.)
+    sc.ramp(1., 'crouch', drop=.4).hold(4.)
+    core, ticks = run(sc)
+    assert ticks[40].input.ready
+    assert core.source.cal.h0 > 1.5
+    assert ticks[-1].motion is not None and ticks[-1].input.status['neck_drop_m'] > .35
