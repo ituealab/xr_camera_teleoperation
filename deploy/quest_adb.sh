@@ -21,39 +21,46 @@ tcp_ok() { adb devices | awk -v t="$TCP" '$1==t && $2=="device" {f=1} END {exit 
 
 ensure_tcp() {
   tcp_ok && return 0
-  adb connect "$TCP" >/dev/null 2>&1 || true
+  timeout 5 adb connect "$TCP" >/dev/null 2>&1 || true
   tcp_ok && return 0
   local s; s=$(usb_serial)
   if [ -n "$s" ]; then
     adb -s "$s" tcpip 5555 >/dev/null
     sleep 3
-    adb connect "$TCP" >/dev/null 2>&1 || true
+    timeout 5 adb connect "$TCP" >/dev/null 2>&1 || true
   fi
   tcp_ok
 }
 
 awake() {
-  adb -s "$TCP" shell am broadcast -a com.oculus.vrpowermanager.prox_close >/dev/null
-  adb -s "$TCP" shell svc power stayon true
-  adb -s "$TCP" shell settings put system screen_off_timeout 2147483647
+  local target="${1:-$TCP}"
+  adb -s "$target" shell am broadcast -a com.oculus.vrpowermanager.prox_close >/dev/null
+  adb -s "$target" shell svc power stayon true
+  adb -s "$target" shell settings put system screen_off_timeout 2147483647
 }
 
 case "${1:-status}" in
   keepalive)
-    ensure_tcp || { echo "Quest not reachable at $TCP (plug the USB cable in once)" >&2; exit 1; }
-    awake; echo "Quest $TCP: wireless ADB, awake, proximity sensor ignored" ;;
+    target=$(usb_serial)
+    if [ -z "$target" ]; then
+      ensure_tcp || { echo "Quest not reachable at $TCP (plug the USB cable in once)" >&2; exit 1; }
+      target="$TCP"
+    fi
+    awake "$target"; echo "Quest $target: awake, proximity sensor ignored" ;;
   watch)
     adb start-server >/dev/null 2>&1
     last=""
     while true; do
-      if ensure_tcp; then
-        boot=$(adb -s "$TCP" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
-        id=$(adb -s "$TCP" shell cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '\r')
+      target=$(usb_serial)
+      if [ -n "$target" ] || ensure_tcp; then
+        target="${target:-$TCP}"
+        boot=$(adb -s "$target" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+        id=$(adb -s "$target" shell cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '\r')
         if [ "$boot" = "1" ] && [ "$id" != "$last" ]; then
-          awake && last="$id" && echo "$(date -Is) keepalive applied (boot $id)"
+          awake "$target" && last="$id" && echo "$(date -Is) keepalive applied (boot $id)"
         fi
         # the proximity override expires when the headset sleeps; re-assert it cheaply
-        adb -s "$TCP" shell am broadcast -a com.oculus.vrpowermanager.prox_close >/dev/null 2>&1 || true
+        adb -s "$target" shell am broadcast -a com.oculus.vrpowermanager.prox_close >/dev/null 2>&1 || true
       fi
       sleep 30
     done ;;
