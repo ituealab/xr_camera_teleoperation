@@ -132,6 +132,7 @@ def run(args):
                               unwanted_penetration_m=geo.unwanted_penetration(data)))
     render(model, data, out / "kinematic.png", "KINEMATIC reference only - no stability claim")
     times, amounts, states = operator_requests()
+    amounts *= args.bend_scale
     def reference(t):
         return interpolate(table, float(np.interp(t, times, amounts)))
     data.qpos[:] = reference(0.)  # Only initialization; no further qpos writes in the dynamics loop.
@@ -198,7 +199,7 @@ def run(args):
         qpos.append(data.qpos.copy())
         qvel.append(data.qvel.copy())
         ctrl.append(data.ctrl.copy())
-        if amount > .99 and max(clearance) < best_clearance:
+        if amount > .99 * args.bend_scale and max(clearance) < best_clearance:
             best_clearance, best_q = max(clearance), data.qpos.copy()
         if not np.all(np.isfinite(data.qpos)) or data.qpos[2] < .2:
             raise RuntimeError(f"simulation fell/diverged at {t:g}s")
@@ -212,18 +213,31 @@ def run(args):
                    sockets=False, kinematic=kinematic,
                    hold_clearance_min_m=held[:, 2:4].min(axis=0).tolist(),
                    hold_clearance_median_m=np.median(held[:, 2:4], axis=0).tolist(),
+                   hold_clearance_p95_m=np.quantile(held[:, 2:4], .95, axis=0).tolist(),
                    hold_support_margin_min_m=float(held[:, 4].min()),
                    hold_foot_normal_force_min_N=held[:, 5:7].min(axis=0).tolist(),
                    hold_hand_normal_force_max_N=float(held[:, 7].max()),
                    nonfoot_nonhand_floor_contacts_max=int(a[:, 8].max()),
                    hold_pelvis_height_m=float(np.median(held[:, 9])),
                    hold_torso_pitch_deg=float(np.median(held[:, 10])),
+                   bend_scale=args.bend_scale,
+                   hold_base_speed_max_m_s=float(held[:, 11].max()),
                    foot_drift_max_m=max_drift, unwanted_penetration_max_m=max_penetration,
                    joint_limit_violation_max_rad=max_joint_violation,
                    final_pelvis_height_m=float(np.median(final[:, 9])),
                    final_base_speed_max_m_s=float(final[:, 11].max()),
                    qp_residual_max=max_residual,
                    torque_limit_fraction_max=getattr(controller, "max_torque_fraction", None))
+    # Keep strict floor-touch acceptance separate from a useful near-floor approach.
+    metrics["near_floor_passed"] = bool(
+        max(metrics["hold_clearance_p95_m"]) <= .15
+        and metrics["hold_support_margin_min_m"] > .015
+        and min(metrics["hold_foot_normal_force_min_N"]) > 20.
+        and metrics["hold_base_speed_max_m_s"] < .05
+        and max_drift < .10 and max_joint_violation < .01 and max_penetration < .003
+        and metrics["nonfoot_nonhand_floor_contacts_max"] == 0
+        and metrics["final_pelvis_height_m"] > .70
+        and metrics["final_base_speed_max_m_s"] < .05)
     metrics["passed"] = bool(max(metrics["hold_clearance_median_m"]) < .015
                               and metrics["hold_support_margin_min_m"] > .015
                               and min(metrics["hold_foot_normal_force_min_N"]) > 20.
@@ -246,7 +260,7 @@ def run(args):
     summary = {k: v for k, v in metrics.items() if k != "kinematic"}
     print(json.dumps(summary, indent=2), flush=True)
     print(f"Evidence: {out}", flush=True)
-    return 0 if metrics["passed"] else 1
+    return 0 if metrics["near_floor_passed" if args.acceptance == "near-floor" else "passed"] else 1
 
 
 def main(argv=None):
@@ -254,8 +268,14 @@ def main(argv=None):
     parser.add_argument("--backend", choices=("wbc", "sonic"), default="wbc")
     parser.add_argument("--out", type=Path, default=Path("data/floor-reach/demo"))
     parser.add_argument("--reference", type=Path, help="reuse a generated reference.npy")
+    parser.add_argument("--acceptance", choices=("floor-touch", "near-floor"), default="floor-touch",
+                        help="near-floor requires <=15 cm p95 clearance and a quiet supported hold")
+    parser.add_argument("--bend-scale", type=float, default=1., help="fraction of the floor-reaching reference, 0..1")
     parser.add_argument("--video", action="store_true", help="also render saved dynamic states as MP4 (needs ffmpeg)")
-    return run(parser.parse_args(argv))
+    args = parser.parse_args(argv)
+    if not 0. <= args.bend_scale <= 1.:
+        parser.error("--bend-scale must be in [0, 1]")
+    return run(args)
 
 
 if __name__ == "__main__":

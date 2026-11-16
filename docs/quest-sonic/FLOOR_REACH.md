@@ -172,3 +172,48 @@ stationary entry/exit, no automatic kneel, walking lockout, waist limits and phy
 Validation on 2026-11-16: 58 simulation/posture/arm/adapter tests and 36 node/source/protocol
 tests passed (94 total). The WBC demo passed; the SONIC comparison failed the shared
 physical acceptance criteria as reported above.
+
+## Follow-up: SONIC can hold a shallower, 13 cm approach
+
+The full-depth failure above must **not** be interpreted as evidence that SONIC cannot
+bend forward usefully. The user's revised target is 10–15 cm above the floor, rather
+than physical floor touch. On 2026-11-16 the parent agent tested the same reference at
+65%, 75%, 80% and 90% amplitude using only the pinned SONIC encoder/decoder and its
+normal PD motor output; the inverse-dynamics controller was not used.
+
+| Reference amplitude | Left/right median clearance | Minimum foot loads L/R | Maximum hold base speed | Maximum full-cycle foot displacement |
+| --- | --- | --- | --- | --- |
+| 65% | 17.3 / 18.0 cm | 186 / 166 N | 0.0021 m/s | 4.8 cm |
+| 75% | **12.8 / 13.5 cm** | **171 / 179 N** | **0.0010 m/s** | **5.0 cm** |
+| 80% | 11.3 / 11.2 cm | 101 / 153 N | 0.1405 m/s | 8.6 cm |
+| 90% | 11.1 / 10.5 cm | 0 / 0 N | 0.8428 m/s | 20.7 cm |
+
+The 75% run holds for five measured seconds (14–19 s) with 12.95 / 13.66 cm
+95th-percentile hand clearances, positive foot loading, a minimum projected COM margin
+of 3.92 cm, no hand support, no other body-floor contact, and a successful standing
+return. Torso pitch is about 76 degrees. Foot displacement during that hold reaches
+1.33 cm relative to its first frame; feet are not perfectly fixed. Full-cycle maximum
+unwanted penetration is 0.57 mm and joint-limit excursion 0.00115 rad.
+
+Reproduce the useful near-floor test, retaining the original strict floor-touch test:
+
+```bash
+MUJOCO_GL=egl data/sonic-sim-venv/bin/python \
+  -m xr_camera_teleop.tools.floor_reach_demo --backend sonic \
+  --reference data/floor-reach/demo/reference.npy --bend-scale 0.75 \
+  --acceptance near-floor --out data/floor-reach/sonic-075-confirm
+```
+
+`--acceptance near-floor` requires both hands' p95 clearance <= 15 cm, positive
+foot loads, COM margin > 15 mm, hold base speed < 5 cm/s, full-cycle foot displacement
+< 10 cm, the existing penetration/joint/contact limits, and settled standing return.
+The separate `passed` field still describes the original 15 mm floor-touch criterion;
+`near_floor_passed` describes this explicitly different task. A passing approach does
+not establish object pickup, robustness to perturbations, or hardware readiness.
+
+Evidence: `data/floor-reach/sonic-075/sonic-hold-17s.png` is an actual simulated hold
+state at 17 seconds, not the lowest transient frame; `sonic-cycle.mp4` replays the
+entire dynamics. The live custom-WBC integration task was cancelled. These results
+remain an in-process SONIC policy experiment; deployment-binary reference streaming,
+Quest integration and independently tracked grasping during the bend still need
+validation before this can be offered as a live robot feature.
