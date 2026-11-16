@@ -118,14 +118,14 @@ def crouch_poses(depth, seconds, lean=0.0):
 def test_crouch_enters_after_idle_and_hold_and_maps_height():
     post = calibrated()
     out = run(post, crouch_poses(0.0, 1.0) + crouch_poses(0.30, 1.0, D(12)))
-    first = next(i for i, o in enumerate(out) if o.crouch is Crouch.SQUAT)
+    first = next(i for i, o in enumerate(out) if o.crouch is Crouch.BEND)
     assert (first - 50) * DT == pytest.approx(P.enter_hold_s, abs=0.03)
     o = out[-1]
     assert o.drop == pytest.approx(0.30, abs=0.005)                         # the lean is corrected out
-    assert o.height == pytest.approx(P.h_stand - P.k_h * 0.30, abs=P.height_step)
-    assert round(o.height / P.height_step, 6) == round(o.height / P.height_step)
+    assert o.height is None and o.floor_bend > 0
+    assert all(o.legs is None or o.legs.mode.name != "SQUAT" for o in out)
     deep = run(post, crouch_poses(0.7, 0.5), t0=10.0)[-1]
-    assert deep.height == P.h_min
+    assert deep.height is None and deep.floor_bend > 0
 
 
 def test_no_crouch_while_walking_or_disabled_and_short_dips_ignored():
@@ -141,9 +141,9 @@ def test_no_crouch_while_walking_or_disabled_and_short_dips_ignored():
 def test_exit_hysteresis_rising_then_stand():
     post = calibrated()
     run(post, crouch_poses(0.0, 1.0) + crouch_poses(0.3, 1.0))
-    assert post.crouch is Crouch.SQUAT
+    assert post.crouch is Crouch.BEND
     out = run(post, crouch_poses(0.09, 1.0), t0=10.0)                      # between exit 0.07 and enter 0.12
-    assert all(o.crouch is Crouch.SQUAT for o in out)
+    assert all(o.crouch is Crouch.BEND for o in out)
     out = run(post, crouch_poses(0.0, 2.0), t0=20.0)
     assert out[0].crouch is Crouch.RISING and out[0].walk_blocked and out[0].height is None
     k = next(i for i, o in enumerate(out) if o.crouch is Crouch.STAND)
@@ -167,17 +167,17 @@ def test_deep_forward_bend_requests_own_backend_and_never_kneels():
     assert all(o.crouch is not Crouch.KNEEL for o in out)
     assert out[-1].crouch is Crouch.BEND and out[-1].floor_bend == pytest.approx(1.)
     # Planner fallback remains explicit squat; it does not claim control over pelvis pitch.
-    assert out[-1].legs.mode.name == "SQUAT" and out[-1].walk_blocked
+    assert out[-1].legs.mode.name == "IDLE" and out[-1].walk_blocked
     assert np.max(np.diff([o.floor_bend for o in out])) <= P.floor_rate_s * DT + 1e-9
     up = run(post, crouch_poses(0.0, 7.0), t0=10.)
     assert up[0].crouch is Crouch.RISING and up[0].walk_blocked
     assert next(o for o in up if o.crouch is Crouch.STAND).floor_bend < 1e-6
 
 
-def test_deep_vertical_squat_does_not_force_a_forward_bend_or_kneel():
+def test_vertical_crouch_directly_requests_forward_bend():
     out = run(calibrated(), crouch_poses(0.0, 1.0) + crouch_poses(0.70, 5.0))
-    assert out[-1].crouch is Crouch.SQUAT
-    assert out[-1].floor_bend == 0.
+    assert out[-1].crouch is Crouch.BEND
+    assert out[-1].floor_bend > .9
 
 
 def test_deep_downward_reach_with_little_neck_translation_requests_bend():
@@ -193,9 +193,9 @@ def test_deep_downward_reach_with_little_neck_translation_requests_bend():
 def test_downward_gaze_needs_deep_drop_hold_and_idle_to_request_bend():
     for poses, deflected in (
         ([Pose(head_pitch=D(60))] * 200, False),  # standing nod
-        ([Pose(drop=.20, head_pitch=D(60))] * 200, False),  # shallow squat + nod
+        ([Pose(drop=.05, head_pitch=D(60))] * 200, False),  # shallow squat + nod
         ([Pose(drop=.36, head_pitch=D(41))] * 200, True),  # walking
-        ([Pose()] * 50 + [Pose(drop=.36, head_pitch=D(41))] * 15, False),  # brief deep dip
+        ([Pose()] * 50 + [Pose(drop=.36, head_pitch=D(41))] * 10, False),  # brief deep dip
     ):
         out = run(calibrated(), poses, deflected=deflected)
         assert all(o.floor_bend == 0. for o in out)
@@ -228,7 +228,7 @@ def test_invalid_floor_parameters_rejected_before_control(cfg):
 def test_a_squat_alone_never_kneels():
     post = calibrated()
     out = run(post, crouch_poses(0.0, 1.0) + crouch_poses(0.50, 5.0))
-    assert out[-1].crouch is Crouch.SQUAT and out[-1].legs.height == P.h_min
+    assert out[-1].crouch is Crouch.BEND and out[-1].legs.height is None
 
 
 def test_stance_is_the_lean_reference():

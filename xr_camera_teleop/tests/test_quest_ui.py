@@ -545,7 +545,7 @@ def test_every_page_and_strip_uses_english_including_knobs_and_dynamic_states(st
     texts.extend(t for t, _ in r.panel.strip().segments)
     assert not any(ch in "çÇğĞıİöÖşŞüÜ" for text in texts for ch in text)
     assert all(kb.label.isascii() for kb in KNOBS.values())
-    assert {"PAUSE", "Controls", "Immersive", "Corner", "Centered", "Off", "Start", "Calibrate & engage"} <= set(texts)
+    assert {"PAUSE", "Controls", "Immersive", "Corner", "Centered", "Off", "Start", "Take control"} <= set(texts)
     assert ("Node offline: robot controls disabled" in texts) == (state == "offline")
 
 
@@ -590,6 +590,7 @@ def test_brief_head_hold_is_nonblocking_feedback_while_upper_body_remains_live()
     ("Başını dik tut, ileri bak", "Stand still, look forward, and retry calibration."),
 ])
 def test_core_calibration_diagnostics_are_english_operator_guidance_on_panel_and_strip(error, expected):
+    expected = "Waiting for tracking. Your existing reference is kept."
     r = Rig(status(operator={"calibration_error": error}))
     r.open()
     assert expected in r.panel._text("robot.status", r.st, True)
@@ -600,7 +601,7 @@ def test_core_calibration_diagnostics_are_english_operator_guidance_on_panel_and
 def test_calibration_progress_has_plain_english_pose_guidance():
     r = Rig(status(operator={"calibrating": 0.5}))
     r.step()
-    assert ("Calibrating 50%: stand still and look forward.", "warn") in r.panel.strip().segments
+    assert ("Taking control 50%", "warn") in r.panel.strip().segments
 
 
 def test_complete_controller_map_is_visible_on_controls_page_and_fits_in_the_panel():

@@ -6,13 +6,11 @@ is robot-level (`fullbody/types.py`):
     live     connected, with a head sample within head_timeout_s (sample time `t`, not receive time).
              A briefly invalid head is tolerated only with an independently fresh hand/controller. Head references
              freeze sooner, at head_reference_timeout_s; only fresh arms/fingers continue against those references.
-    ready    calibrated for the current headset session and recenter epoch (`Calibration.matches`)
+    ready    automatic tracking reference available; missing frames retain it, recenter rebases it
     events   controller gestures (gestures.py) and headset panel actions (`OperatorData.ui`):
                START / STOP / PAUSE / RESUME as they are; CALIBRATE (panel) and A/X held 1 s (controller): calibrate
-               on the last second (retried on new frames until the pose qualifies or calibrate_timeout_s passes;
-               already calibrated, a request that never qualifies engages with the calibration in place), then
-               engage: START first if SONIC is off, ENGAGE once it stands (STANDBY / PAUSED), or PAUSE + ENGAGE
-               when already ACTIVE so the supervisor re-anchors the heading. A/X short: PAUSE / RESUME. B/Y: heading
+               automatically acquired tracking reference, without resetting standing height. START first if off,
+               ENGAGE once standing, or PAUSE + ENGAGE while active. A/X short: PAUSE / RESUME. Chords toggle heading
                lock. Both grips + a trigger 0.5 s: PAUSE (a freeze, as the panel's Durdur). (A trigger alone closes that hand: hands.py.) SET is the
                node's (it hands the result in as settings).
     intent   the mapping modules, each filling its part (all read the live OperatorSettings):
@@ -34,7 +32,7 @@ lean_pitch/roll_deg) for the headset panel and the log.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from typing import Optional
 
 import numpy as np
@@ -42,7 +40,7 @@ import numpy as np
 from xr_camera_teleop.fullbody.arms import Arms, ArmsParams, HandMode
 from xr_camera_teleop.fullbody.calibration import (Calibration, CalibrationError, CalibrationParams,
                                                    CalibrationWindow)
-from xr_camera_teleop.fullbody.frames import yaw_of
+from xr_camera_teleop.fullbody.frames import yaw_of, rot_z, wrap_angle
 from xr_camera_teleop.fullbody.gestures import Gesture, GestureParams, Gestures
 from xr_camera_teleop.fullbody.hands import FingerTargets, HandsParams
 from xr_camera_teleop.fullbody.heading import Heading, HeadingParams
@@ -115,6 +113,7 @@ class QuestSource:
         self._post: Optional[PostureOut] = None        # last trustworthy torso / shoulder / stance target
         self._head_gap = False
         self._reference_time = 0.0                    # head mapping clock: stopped throughout a head gap
+        self._last_head = None
         self._reference_tick: Optional[float] = None
 
     def describe(self) -> dict:
@@ -154,10 +153,16 @@ class QuestSource:
 
     def _head_fresh(self, now: float, f: Optional[XRFrame]) -> bool:
         return (f is not None and f.connected and f.head.T is not None
+                and np.all(np.isfinite(f.head.T))
                 and f.head.stamp.fresh(now, self.p.head_reference_timeout_s))
 
     # ------------------------------------------------------------------ events
     def _request_calibration(self, now: float):
+        # Taking control must not redefine standing height while reaching down.
+        if self.cal is not None:
+            self._cal_error = None
+            self._engage_until, self._start_sent = now + self.p.engage_timeout_s, False
+            return
         self._cal_deadline = now + self.p.calibrate_timeout_s
         self._cal_error = None
 
@@ -168,7 +173,7 @@ class QuestSource:
             self._cal_deadline = max(self._cal_deadline, now)       # retry for as long as A/X is held
         if new_frame:
             try:
-                cal = self.window.calibrate(self.p.calibration)
+                cal = self.window.calibrate(self._automatic_params())
             except CalibrationError as e:
                 self._cal_error = str(e)
             else:
@@ -182,6 +187,34 @@ class QuestSource:
                 # stayed PAUSED and the wearer, in HANDS mode without buttons, saw the switch to the hands fail.)
                 self._cal_error = f"{self._cal_error}; previous calibration kept" if self._cal_error else None
                 self._engage_until, self._start_sent = now + self.p.engage_timeout_s, False
+
+    def _automatic_params(self):
+        # A short sample window, any natural gaze; no prescribed neutral pose.
+        return replace(self.p.calibration, min_duration_s=.15, min_samples=5,
+                       max_tilt_rad=np.pi, max_pos_std_m=.15, max_yaw_std_rad=np.pi,
+                       min_height_m=.4, max_height_m=2.5)
+
+    def _rebase(self, frame):
+        """Move existing references into a recentered XR frame; retain height/drop and engagement."""
+        cal = self.cal
+        old = self._last_head
+        new = frame.head.T
+        if old is None:
+            self.cal = replace(cal, session=frame.session, epoch=frame.epoch)
+            return
+        angle = float(wrap_angle(yaw_of(new) - yaw_of(old)))
+        R = rot_z(angle)
+        translation = new[:3, 3] - R @ old[:3, 3]
+        origin = R @ np.r_[cal.p0, cal.h0] + translation
+        self.cal = replace(cal, p0=origin[:2], h0=float(origin[2]),
+                           psi0=cal.psi0 + angle, R_head=R @ cal.R_head,
+                           session=frame.session, epoch=frame.epoch)
+        self.posture.n0 = R @ self.posture.n0 + translation
+        self.heading.psi_body += angle
+        self.stepping.reset(R @ self.stepping.stance + translation, self.posture.Ln, self.cal.h0)
+        self.locomotion.reset()
+        self._post = None
+        self._head_gap = True
 
     def _install(self, cal: Calibration, now: float):
         self.cal, self._cal_deadline, self._cal_error = cal, None, None
@@ -237,9 +270,6 @@ class QuestSource:
     def step(self, now: float, data: OperatorData, state: State) -> OperatorInput:
         f, s = data.frame, data.settings
         new_frame = self.window.push(f)
-        if self.cal is not None and (f is None or not self.cal.matches(f)):
-            self.cal, self._engage_until = None, None    # new headset session or recenter: calibrate again
-            self._post, self._out = None, {}
         if s.heading_lock != self._settings_lock:
             self.locked = self._settings_lock = s.heading_lock
         ctrls = {} if f is None or not f.connected else {k: c for k, c in f.controllers.items()
@@ -248,6 +278,20 @@ class QuestSource:
         if any(UiKind(a.kind) is UiKind.SET and a.key == "heading_lock" for a in data.ui):
             self.locked = self._settings_lock = s.heading_lock  # explicit panel SET wins even at the same value
         head_fresh = self._head_fresh(now, f)
+        if head_fresh and new_frame:
+            if self.cal is None:
+                try:
+                    cal = self.window.calibrate(self._automatic_params())
+                except CalibrationError:
+                    pass
+                else:
+                    pending = self._cal_deadline is not None
+                    self._install(cal, now)
+                    if not pending:
+                        self._engage_until = None  # reference acquisition never starts the robot
+            elif not self.cal.matches(f):
+                self._rebase(f)
+            self._last_head = f.head.T.copy()
         self._attempt_calibration(now, new_frame and head_fresh)
         if head_fresh:
             events += self._engage_events(now, state)

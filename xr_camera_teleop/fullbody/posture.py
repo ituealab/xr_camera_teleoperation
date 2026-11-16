@@ -20,18 +20,9 @@ stance (stepping.py): the calibrated neck position, carried along at once when t
   - `torso_lean`: the same target without the waist-yaw share, the frame the robot wrists are placed in (arms.py):
     a glance turns the head (and the torso, as far as SONIC tracks it), never the hands.
 
-Crouch, a discrete stationary squat (D7): drop corrected for lean, dh = (ref_z - n_z) - Ln (1 - cos pitch cos roll).
-  STAND  -> SQUAT   crouching enabled, the stick idle for `stick_idle_s`, dh > enter_m for enter_hold_s
-  SQUAT             height = clamp(h_stand - k_h dh, h_min, h_max) in height_step steps (hysteresis); every change of
-                    the height makes SONIC replan
-  SQUAT  -> RISING  dh < exit_m, the stick deflected, or crouching disabled: legs IDLE for rise_s (SONIC needs ~1.3 s
-                    to stand up, P1; the source cannot see the pelvis), then STAND. A new crouch may start meanwhile.
-  Deep forward bends enter BEND, never automatic kneeling. A sustained deep neck drop plus downward gaze also
-  requests BEND: a real reach can lower the hips and countertranslate them, leaving little forward neck travel.
-  Gaze alone never changes the lean estimate or requests a bend; upright vertical squats retain the planner.
-  `floor_bend` is a slow 0..1
-  request mapped by NodeCore to the SONIC streamed joint reference at 75% amplitude.
-  Ordinary vertical squats continue through the SONIC locomotion planner. See LIVE_BEND.md.
+Lowering the neck by enter_m while stationary requests the SONIC forward-bend stream,
+regardless of gaze/lean. No planner squat is emitted on the way into a bend. The depth
+sets floor_bend continuously; exit hysteresis and a limited ramp preserve standing return.
 """
 from __future__ import annotations
 
@@ -132,7 +123,9 @@ class PostureOut:
     @property
     def legs(self) -> Optional[BaseCmd]:
         """What the crouch commands the legs (overriding walking), or None when standing."""
-        if self.crouch in (Crouch.SQUAT, Crouch.BEND):
+        if self.crouch is Crouch.BEND:
+            return BaseCmd()
+        if self.crouch is Crouch.SQUAT:
             return BaseCmd(Mode.SQUAT, height=self.height)
         if self.crouch is Crouch.KNEEL:
             return BaseCmd(Mode.KNEEL)
@@ -195,34 +188,21 @@ class Posture:
             self._idle_since = now
         idle = self._idle_since is not None and now - self._idle_since >= p.stick_idle_s - 1e-9
         if self.crouch is Crouch.BEND:
-            if self._neck_drop < p.floor_exit_drop_m or stick_deflected or not settings.crouch_enabled:
+            if self._neck_drop < p.exit_m or stick_deflected or not settings.crouch_enabled:
                 self.crouch, self._rise_until = Crouch.RISING, now + max(p.rise_s, self.floor_bend / p.floor_rate_s)
-                self._deep_since = self._floor_since = None
-            return
-        wants_floor = (settings.crouch_enabled and idle and self._neck_drop > p.floor_enter_drop_m
-                       and max(self._pitch, self._head_pitch) > math.radians(p.floor_enter_pitch_deg))
-        if not wants_floor:
-            self._floor_since = None
-        elif self._floor_since is None:
-            self._floor_since = now
-        if wants_floor and now - self._floor_since >= p.floor_hold_s - 1e-9:
-            self.crouch = Crouch.BEND
-            self._quant.reset()
-            return
-        if self.crouch is Crouch.SQUAT:
-            if drop < p.exit_m or stick_deflected or not settings.crouch_enabled:
-                self.crouch, self._rise_until, self._deep_since = Crouch.RISING, now + p.rise_s, None
-                self._quant.reset()
+                self._deep_since = None
             return
         if self.crouch is Crouch.RISING and now >= self._rise_until:
             self.crouch = Crouch.STAND
-        deep = settings.crouch_enabled and idle and drop > p.enter_m
+        # Lowering the head is the user's reach command, irrespective of gaze or hip strategy.
+        deep = settings.crouch_enabled and idle and self._neck_drop > p.enter_m
         if not deep:
             self._deep_since = None
         elif self._deep_since is None:
             self._deep_since = now
         if deep and now - self._deep_since >= p.enter_hold_s - 1e-9:
-            self.crouch, self._floor_since = Crouch.SQUAT, None
+            self.crouch = Crouch.BEND
+            self._quant.reset()
 
     # ------------------------------------------------------------------ step
     def step(self, now: float, T_head, psi_body: float, waist_yaw: float, stick_deflected: bool,
@@ -240,9 +220,7 @@ class Posture:
         drop = float(ref[2] - n[2]) - self.Ln * (1.0 - math.cos(pitch) * math.cos(roll))
         self._command(pitch, roll, settings, dt)
         self._neck_drop, self._pitch = float(ref[2] - n[2]), pitch
-        # Neck translation estimates lean about a fixed hip. During a deep reach the hips can move back/down,
-        # so that estimate alone missed the live 36 cm drop / 41 deg gaze (only 13 deg inferred lean).
-        # Keep the nod-proof torso estimate; use gaze only with the independent depth/idle/hold reach gates.
+        # Gaze remains diagnostic only; a vertical crouch requests the same bend as a forward reach.
         T = np.asarray(T_head, dtype=float)
         self._head_pitch = math.atan2(-T[2, 0], math.hypot(T[0, 0], T[1, 0]))
         self._crouch(now, drop, stick_deflected, settings)
@@ -258,7 +236,7 @@ class Posture:
                                    self.roll_cmd / g if g > 1e-6 else 0.0, self.Ln)
         shoulders = T_op @ pose(p=[0.0, 0.0, self.Ln - p.shoulders_below_neck])
         height = None
-        if self.crouch in (Crouch.SQUAT, Crouch.BEND):
+        if self.crouch is Crouch.SQUAT:
             height = min(p.h_max, max(p.h_min, self._quant(p.h_stand - p.k_h * drop)))
         return PostureOut(torso=torso, torso_lean=torso_lean, shoulders=shoulders, pitch=pitch, roll=roll,
                           drop=drop, crouch=self.crouch, height=height, floor_bend=self.floor_bend,

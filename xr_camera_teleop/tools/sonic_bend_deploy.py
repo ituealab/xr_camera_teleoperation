@@ -197,9 +197,21 @@ def run(args):
                     pads = {s: Pad(trigger=True) for s in pads}
                 if 51. <= t < 54. and args.scenario == "cycle":
                     pads["left"] = Pad(stick=(0., .35))
-                pose = Pose(lean_pitch=np.radians(60.) * amount, drop=.35 * amount, pads=pads)
+                pose = Pose(lean_pitch=0. if args.crouch else np.radians(60.) * amount,
+                            drop=(.65 if args.crouch else .35) * amount, pads=pads)
                 frame = frames.frame(now, pose)
                 frame = from_dict(to_dict(frame))
+                if args.arm_sweep and 18. <= t < 36.:
+                    # Independent reach translation at full bend, through the real QuestSource.
+                    controllers = dict(frame.controllers)
+                    for side, c in controllers.items():
+                        T = c.T.copy()
+                        phase = (t - 18.) * 2 * np.pi / 8.
+                        T[:3, 3] += [.10 * np.sin(phase),
+                                     .07 * np.cos(phase) * (1 if side == "left" else -1),
+                                     .05 * np.sin(phase)]
+                        controllers[side] = replace(c, T=T)
+                    frame = replace(frame, controllers=controllers)
                 if args.scenario == "dropout" and 26. <= t < 30.:
                     # Fresh controllers remain usable while only the head stalls.
                     frame = replace(frame, head=last_frame.head)
@@ -411,6 +423,8 @@ def main():
     parser.add_argument("--port", type=int, default=15556)
     parser.add_argument("--out", type=Path, default=Path("data/floor-reach/deploy-sonic-075"))
     parser.add_argument("--scenario", choices=("cycle", "pause", "dropout", "stop"), default="cycle")
+    parser.add_argument("--crouch", action="store_true")
+    parser.add_argument("--arm-sweep", action="store_true")
     parser.add_argument("--video", action="store_true")
     parser.add_argument("--turn", action="store_true", help="opt out of heading lock and turn before bending")
     return run(parser.parse_args())

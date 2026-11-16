@@ -46,7 +46,7 @@ class BendReference:
         return joints, quat
 
     def arm_offsets(self, amount, delta):
-        """Damped local wrist translation, <=15 mm and <=0.08 rad/arm.
+        """Damped local wrist translation, <=80 mm and <=0.4 rad/arm.
 
         Wrist orientations remain those of the tested reach. Large/asymmetric
         tracked motions saturate; grasp fingers are a separate unrestricted path.
@@ -57,10 +57,10 @@ class BendReference:
         offsets = np.zeros(29)
         for j, arm in enumerate((slice(15, 22), slice(22, 29))):
             d = np.array(delta[j], dtype=float, copy=True)
-            d *= min(1., .015 / max(np.linalg.norm(d), 1e-12))
+            d *= min(1., .08 / max(np.linalg.norm(d), 1e-12))
             dq = jac[j].T @ np.linalg.solve(jac[j] @ jac[j].T + .04 ** 2 * np.eye(3), d)
-            dq = np.clip(dq, -.05, .05)
-            dq *= min(1., .08 / max(np.linalg.norm(dq), 1e-12))
+            dq = np.clip(dq, -.25, .25)
+            dq *= min(1., .4 / max(np.linalg.norm(dq), 1e-12))
             offsets[arm] = dq
         return offsets
 
@@ -168,7 +168,7 @@ class BendStream:
         if active and self._anchor is not None and cmd.upper is not None:
             delta = np.array([cmd.upper.left[:3, 3], cmd.upper.right[:3, 3]]) - self._anchor
             target = self.reference.arm_offsets(self.amount, delta) * min(1., self.amount / .4)
-        self._offset += np.clip(target - self._offset, -.08 * dt, .08 * dt)
+        self._offset += np.clip(target - self._offset, -.4 * dt, .4 * dt)
         joints += self._offset
         joints = np.clip(joints, self.reference.limits[:, 0] + .001, self.reference.limits[:, 1] - .001)
         velocity = np.gradient(joints, .02, axis=0)

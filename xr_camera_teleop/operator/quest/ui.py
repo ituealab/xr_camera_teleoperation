@@ -10,7 +10,7 @@ Opening and closing
          tracking, the hand menu gesture (hand_menu.py): left palm open toward the eyes, then the right index
          fingertip touches it. A palm turned toward the eyes alone never opens it (manipulation does that all the
          time, and opening pauses the robot); the strip shows the tap hint while the palm is up.
-  Close: the X tab, the same menu shortcut, Resume or Calibrate & engage.
+  Close: the X tab, the same menu shortcut, Resume or Take control.
   View:  a short right-stick click switches centered / corner camera on release, without pausing the robot.
   The panel is world-locked where it opened: `distance` ahead of the head along its heading, `drop` below the eyes
   (chest height), upright and turned to face the operator. Upright, not tilted toward the eyes: a panel tilted to
@@ -74,7 +74,7 @@ CONTROLLER_MAP = (
     "Trigger + pinch: the other finger follows the trigger",
     "Grip + B/Y: middle pinch wins; B/Y needs A/X released",
     "A/X tap: pause / resume",
-    "A/X hold 1 s: calibrate and engage",
+    "A/X hold 1 s: take control",
     "A+B (right) / X+Y (left): toggle heading lock",
     "A+B+X+Y hold 0.5 s: pause; SONIC stays running",
     "Left stick click: menu · Right short click: camera view",
@@ -165,7 +165,7 @@ def build_layout(p: UiParams = UiParams()) -> dict:
     pages = {}
     col = 0.205
     robot = [Item("robot.start", (0.012, top, col, top + 0.044), "Start", "button", True, "primary"),
-             Item("robot.calibrate", (0.012, top + 0.052, col, top + 0.096), "Calibrate & engage", "button", True,
+             Item("robot.calibrate", (0.012, top + 0.052, col, top + 0.096), "Take control", "button", True,
                   "primary"),
              Item("robot.pause", (0.012, top + 0.104, col, top + 0.148), "Pause", "button", True)]
     pages["robot"] = (common + robot, header + [Label("robot.status", (col + 0.015, top, W - 0.012, bottom))])
@@ -179,7 +179,7 @@ def build_layout(p: UiParams = UiParams()) -> dict:
     views = [Item(f"view.{v}", (0.012 + n * vw + 0.004, top + 0.01, 0.012 + (n + 1) * vw - 0.004, top + 0.07),
                   VIEW_LABELS[v], "button", True) for n, v in enumerate(VIEWS)]
     pages["goruntu"] = (common + views, header + [Label("goruntu.note", (0.015, top + 0.085, W - 0.015, bottom))])
-    system = [Item("system.calibrate", (0.012, top, col, top + 0.044), "Recalibrate", "button", True),
+    system = [Item("system.calibrate", (0.012, top, col, top + 0.044), "Take control", "button", True),
               Item("system.mark", (0.012, top + 0.052, col, top + 0.096), "Start segment", "button", True)]
     pages["sistem"] = (common + system, header + [Label("sistem.rates", (col + 0.015, top, W - 0.012, bottom)),
                                                   Label("sistem.run", (0.012, top + 0.104, col, bottom))])
@@ -356,25 +356,8 @@ def _fmt_value(key: str, v) -> str:
 
 
 def calibration_feedback(error: object) -> str:
-    """Turn source diagnostics into short operator guidance. Unknown/legacy messages never leak untranslated text."""
-    raw = str(error).lower()
-    if "reconnected" in raw or "recentered" in raw:
-        message = "Headset reference changed. Calibrate again."
-    elif "head tilted" in raw:
-        message = "Stand upright and look forward."
-    elif "head height" in raw:
-        message = "Stand at your normal height and retry."
-    elif "head moved" in raw or "head turned" in raw:
-        message = "Keep your head still and look forward."
-    elif "held for" in raw:
-        message = "Hold the neutral pose a little longer."
-    elif "head samples" in raw or "no frames" in raw:
-        message = "Waiting for enough head tracking samples."
-    else:
-        message = "Stand still, look forward, and retry calibration."
-    if "previous calibration kept" in raw:
-        message += " Previous calibration kept."
-    return message
+    """Tracking acquisition feedback, without asking for a prescribed body pose."""
+    return "Waiting for tracking. Your existing reference is kept."
 
 
 def calibration_message(operator: dict) -> Optional[str]:
@@ -382,7 +365,7 @@ def calibration_message(operator: dict) -> Optional[str]:
         return calibration_feedback(operator["calibration_error"])
     progress = operator.get("calibrating")
     if isinstance(progress, (float, int)) and math.isfinite(progress):
-        return f"Calibrating {max(0, min(100, round(progress * 100)))}%: stand still and look forward."
+        return f"Taking control {max(0, min(100, round(progress * 100)))}%"
     return None
 
 
@@ -754,7 +737,7 @@ class Panel:
         if st.sonic != "controlling":
             segs.append((f"SONIC {SONIC_LABELS.get(st.sonic, st.sonic)}", "bad"))
         if st.state in ("standby", "paused") and not st.ready:
-            segs.append(("calibrate", "warn"))
+            segs.append(("Waiting for tracking", "warn"))
         if st.operator.get("head_hold") and st.live:
             segs.append(("Head pose held · arm inputs continue", "dim"))
         elif not st.live:

@@ -49,9 +49,9 @@ def test_reference_caps_at_exact_validated_075_and_physical_limits():
     assert np.all(a >= reference.limits[:, 0]) and np.all(a <= reference.limits[:, 1])
     np.testing.assert_allclose(np.linalg.norm(q, axis=1), 1.)
     offsets = reference.arm_offsets(.75, np.array([[9., -9., -9.], [-9., 9., 9.]]))
-    assert np.max(np.abs(offsets)) <= .05 + 1e-12
-    assert np.linalg.norm(offsets[15:22]) <= .08 + 1e-12
-    assert np.linalg.norm(offsets[22:29]) <= .08 + 1e-12
+    assert np.max(np.abs(offsets)) <= .25 + 1e-12
+    assert np.linalg.norm(offsets[15:22]) <= .4 + 1e-12
+    assert np.linalg.norm(offsets[22:29]) <= .4 + 1e-12
     assert not np.any(offsets[:15])
 
 

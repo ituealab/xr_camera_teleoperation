@@ -220,7 +220,7 @@ def test_missing_head_time_does_not_complete_pending_turn_or_crouch(rig):
     assert not tk.input.status["body_turning"] and tk.sup.cmd.facing == 0
     for _ in range(25):
         tk = rig.step(p)
-    assert tk.input.status["crouch"] == "squat"
+    assert tk.input.status["crouch"] == "bend"
 
 
 def test_head_reacquisition_drops_pending_step_walk(rig):
@@ -261,14 +261,14 @@ def test_stop_during_head_hold_still_reaches_lifecycle(rig):
     assert tk.sup.cmd.base.mode is Mode.IDLE
 
 
-def test_recenter_during_head_hold_requires_calibration_and_no_auto_resume(rig):
+def test_recenter_preserves_reference_without_interrupting_live_controls(rig):
     head = rig.tick.data.frame.head
     rig.fb.epoch += 1
     tk = rig.step(head=head)
-    assert not tk.input.ready and tk.sup.state is State.PAUSED
+    assert tk.input.ready and tk.sup.state is State.ACTIVE
     for _ in range(30):
         tk = rig.step()
-    assert not tk.input.ready and tk.sup.state is State.PAUSED
+    assert tk.input.ready and tk.sup.state is State.ACTIVE
     assert not rig.core.supervisor.resumes_by_itself
 
 

@@ -87,7 +87,7 @@ def test_panel_actions_map_to_events_and_calibrate_engages():
     assert ticks[int(5.5 / DT)].data.settings.lean_gain == 0.5               # SET is the node's
 
 
-def test_recalibration_while_active_re_anchors_and_recenter_drops_calibration():
+def test_take_control_while_active_and_recenter_preserves_reference():
     sc = intro(Script()).ramp(1.0, "turn", body_yaw=math.radians(60)).hold(2.0).press(1.3, "recal", a=True).hold(2.0)
     core, ticks = run(sc)
     ev = [e for tk in ticks for e in tk.input.events]
@@ -102,7 +102,7 @@ def test_recalibration_while_active_re_anchors_and_recenter_drops_calibration():
     sonic = StandInSonic()
     sonic.t_start, sonic.t_ctrl = 0.0, 0.0
     tick = fb_core.step(100.0, OperatorData(frame=fb.frame(100.0, sc2.at(0.0))), sonic.obs(100.0, None))
-    assert not tick.input.ready and tick.sup.state is State.PAUSED
+    assert tick.input.ready and tick.sup.state is State.ACTIVE
 
 
 def test_walk_mode_walks_with_the_controller_arms_hands_mode_tracks_and_stands():
@@ -136,8 +136,8 @@ def test_crouch_squats_and_locks_heading():
     sc = intro(Script()).hold(1.0).ramp(1.0, "crouch", drop=0.3).hold(2.0, "squat")
     _, ticks = run(sc)
     end = ticks[-1]
-    assert end.sup.cmd.base.mode is Mode.SQUAT and 0.3 <= end.sup.cmd.base.height <= 0.75
-    assert end.input.status["crouch"] == "squat" and end.input.status["heading_lock"] is True
+    assert end.motion is not None and end.sup.cmd.base.mode is Mode.IDLE
+    assert end.input.status["crouch"] == "bend" and end.input.status["heading_lock"] is True
 
 
 def test_heading_lock_last_writer_wins():
@@ -192,7 +192,7 @@ def test_hands_mode_by_default_never_walks_but_leans_and_crouches():
     seg = {x.name: x for x in sc.segments}
     assert not any(tk.sup.cmd.base.mode in WALKING for tk in ticks[int(seg["still"].t0 / DT):])
     assert ticks[int(seg["leaning"].t1 / DT) - 1].input.status["lean_pitch_deg"] > 15.0
-    assert ticks[int(seg["crouched"].t1 / DT) - 1].sup.cmd.base.mode is Mode.SQUAT
+    assert ticks[int(seg["crouched"].t1 / DT) - 1].motion is not None
     ticks = ticks[:int(seg["stepped"].t1 / DT)]
     st = ticks[-1].input.status
     assert st["steps"] == 0 and abs(st["lean_pitch_deg"]) < 3.0                # the stance still follows: no lean
@@ -250,7 +250,7 @@ def test_a_failed_recalibration_takes_over_with_the_calibration_in_place():
     core, ticks = run(sc, ui={sc.segments[-1].t0 + 0.5: [cal]})
     seg = {x.name: x for x in sc.segments}
     assert ticks[int(seg["paused"].t1 / DT) - 1].sup.state.value == "paused"
-    assert "tilted" in ticks[int((seg["look down"].t0 + 2.0) / DT)].input.status.get("calibration_error", "")
+    assert "calibration_error" not in ticks[int((seg["look down"].t0 + 2.0) / DT)].input.status
     assert ticks[-1].sup.state.value == "active"
 
 
@@ -272,3 +272,55 @@ def test_all_grasps_and_release_through_quest_source_do_not_pause_or_change_head
             np.testing.assert_allclose(getattr(tk.sup.cmd.hands, side), controller_target(
                 QuestParams.from_config(CFG["quest"]).hands, side, control), atol=1e-6)
         assert tk.sup.state is State.ACTIVE and tk.input.status["heading_lock"] is True
+
+
+def test_automatic_reference_accepts_downward_gaze_without_starting_robot():
+    sc = Script().hold(1.0, pads=controller_pads(), head_pitch=math.radians(55))
+    core, ticks = run(sc)
+    assert ticks[-1].input.ready
+    assert not any(t.input.events for t in ticks)
+    assert all(t.sup.state is State.OFF for t in ticks)
+    assert 'calibration_error' not in ticks[-1].input.status
+
+
+def test_missing_frame_preserves_reference_and_fresh_reacquisition():
+    core, ticks = run(intro(Script()).hold(1.0))
+    cal = core.source.cal
+    src = core.source
+    missing = src.step(20., OperatorData(frame=None), State.ACTIVE)
+    assert missing.ready and not missing.live and src.cal is cal
+    fb = FrameBuilder()
+    frame = fb.frame(20.02, Script().hold(1., pads=controller_pads()).at(0.))
+    recovered = src.step(20.02, OperatorData(frame=frame), State.PAUSED)
+    assert recovered.ready and recovered.live and src.cal is cal
+
+
+def test_crouched_take_control_keeps_standing_reference_and_fingers():
+    sc = intro(Script()).ramp(1., 'lower', drop=.45).hold(3., 'low')
+    sc.hold(2., 'closed', pads=controller_pads(trigger=True))
+    sc.hold(2., 'open', pads=controller_pads())
+    core, ticks = run(sc, ui={sc.segments[-2].t0: [UiAction(UiKind.CALIBRATE, seq=99)]})
+    low = [t for t in ticks if t.t >= sc.segments[-2].t0]
+    assert all(t.input.ready for t in low)
+    assert core.source.cal.h0 > 1.4
+    assert all(t.input.status['crouch'] == 'bend' for t in low)
+    closed = ticks[int((sc.segments[-2].t1-.1)/DT)]
+    assert np.linalg.norm(closed.sup.cmd.hands.left-ticks[-1].sup.cmd.hands.left) > .5
+
+
+def test_recenter_transforms_reference_without_losing_bend_or_hand_control():
+    from xr_camera_teleop.fullbody.frames import pose, rot_z
+    sc = intro(Script()).ramp(1., 'lower', drop=.4).hold(3.)
+    core, ticks = run(sc)
+    src = core.source
+    before = ticks[-1]
+    frame = before.data.frame
+    transform = pose(rot_z(.8), [1., -.3, 0.])
+    frame = replace(frame, epoch=frame.epoch+1, seq=frame.seq+1,
+                    head=replace(frame.head, T=transform @ frame.head.T),
+                    controllers={s: replace(c, T=transform @ c.T) for s,c in frame.controllers.items()})
+    result = src.step(before.t+.001, OperatorData(frame=frame), State.ACTIVE)
+    assert result.ready and result.live
+    assert result.status['crouch'] == 'bend'
+    assert result.status['neck_drop_m'] == pytest.approx(before.input.status['neck_drop_m'], abs=.002)
+    assert result.status['hand_left'] == result.status['hand_right'] == 'controller'

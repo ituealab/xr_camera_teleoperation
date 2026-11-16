@@ -1,3 +1,39 @@
+## Current Quest behavior (2026-11-16)
+
+A stationary head/neck drop over 12 cm for 0.25 s requests the forward SONIC bend,
+including a vertical crouch with a level gaze. No planner squat is emitted during entry.
+Depth controls amplitude, still capped at the same 75% reference. Rise below 7 cm
+releases the bend. Walking and the crouch-enable setting retain their gates.
+
+The tracking reference is acquired automatically from 0.15 s / 5 valid samples;
+looking down is accepted. A/X hold and **Take control** engage using the existing
+reference, including while crouched. Missing frames never erase it. Session/recenter
+changes transform the reference using the last and new head poses rather than
+requiring another calibration. Actual tracking loss still pauses motion. Reconnects
+cannot reveal unobserved body motion; automatic rebasing maintains the previous drop.
+The first reference uses the current head height; it does not infer an unknown standing height.
+
+The streamed wrist translation envelope is now 80 mm per arm, with joint offsets
+limited to 0.25 rad each / 0.4 rad norm, slewed at 0.4 rad/s. Wrist orientations still
+follow the reference; this is bounded reach adjustment, not unrestricted arm tracking.
+Finger commands remain independent.
+
+Reproduce the vertical-crouch and independent arm sweep with the real DDS42 binary:
+
+```bash
+MUJOCO_GL=egl data/sonic-sim-venv/bin/python -m xr_camera_teleop.tools.sonic_bend_deploy \
+  --crouch --arm-sweep --out data/floor-reach/crouch-arms
+```
+
+The actual binary run in `data/floor-reach/crouch-arms/metrics.json` passed the
+vertical-crouch/arm-sweep/standing/walking checks at 5 ms physics: median hand
+clearance 13.28/13.54 cm, minimum support margin 3.59 cm, no falls, no hand support,
+standing return and 0.89 m walking. Joint offsets reached the 0.25 rad bound.
+These checks confirm command tracking, not fingertip contact: the previously
+documented index-pinch geometry limitation remains.
+
+The earlier sections below describe the original validation envelope (15 mm wrists).
+
 # Live head bend through SONIC
 
 `fullbody.node --source quest` now maps the real QuestSource's `floor_bend` request

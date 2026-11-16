@@ -1,3 +1,8 @@
+Current startup: the reference is acquired automatically; no upright/forward-gaze
+calibration ritual is required. Hold A/X for one second or select **Take control**.
+This keeps the existing height reference when taking control while crouched.
+Head lowering requests the forward SONIC bend. Brief missing frames keep the reference.
+
 # Quest operator interface
 
 The headset interface is entirely English. The **Controls** tab shows the complete controller map. The panel
