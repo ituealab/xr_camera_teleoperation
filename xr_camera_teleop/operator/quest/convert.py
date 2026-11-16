@@ -231,17 +231,20 @@ EGO_DISTANCE_M = 1.0
 # that CONVERGE_M sits at the window splits the range: in ego (minified ~0.36x) hands 0.5 m +2.5 deg, floor 5 m
 # -2.0 deg (the window at 1 m allows 3.6 deg of uncrossed disparity before the eyes would have to diverge; at 2 m it
 # was 1.8). Immersive shows the full disparity, so it converges farther for the floor to stay fusable.
-CONVERGE_M = {"ego": 1.0, "immersive": 1.5}
+CONVERGE_M = {"ego": 1.0, "immersive": 1.5, "corner": 1.0}
+CORNER_POSITION = (0.48, -0.22, 0.0)   # head frame, lower right; leaves the centre free for the room
+CORNER_HEIGHT_M = 0.24
 
 
 def view_plane(mode, aspect, vfov_deg=70.0, ego_height=0.45):
     """Head-locked image plane for the robot camera: (distanceToCamera, height).
-    immersive: the plane spans the camera's vertical FOV, so objects appear at true angular size;
-    ego: a smaller window EGO_DISTANCE_M ahead (25 deg tall by default), passthrough around it."""
+    immersive: the camera FOV is the minimum size; the client expands it to cover the headset viewport;
+    corner: a small overlay (position supplied separately); ego: a centered window, 25 deg tall by default.
+    Both small views leave the transparent AR background visible around the image."""
     if mode == "immersive":
         d = 1.0
         return d, 2.0 * d * float(np.tan(np.radians(vfov_deg) / 2.0))
-    return EGO_DISTANCE_M, float(ego_height)
+    return EGO_DISTANCE_M, CORNER_HEIGHT_M if mode == "corner" else float(ego_height)
 
 
 def camera_geometry(packet: dict, vfov_deg: float, baseline_m: float) -> tuple[float, float, str]:

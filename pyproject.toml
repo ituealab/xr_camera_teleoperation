@@ -64,6 +64,7 @@ xr_camera_teleop = [
     "assets/unitree_hand/*.urdf",
     "assets/unitree_hand/*.yml",
     "assets/unitree_hand/meshes/*",
+    "assets/sonic/*.npz",
 ]
 
 [tool.pytest.ini_options]

@@ -6,11 +6,12 @@ operator/quest/server.py upserts them, publishes the requests through fullbody/o
 at GET /state. No I/O and no clock reads here: the server passes `now` in.
 
 Opening and closing
-  Open:  press a thumbstick (either controller; Quest Browser does not give WebXR the menu button), or, with hand
+  Open:  click the left stick or hold the right stick (also works with only one controller), or, with hand
          tracking, the hand menu gesture (hand_menu.py): left palm open toward the eyes, then the right index
          fingertip touches it. A palm turned toward the eyes alone never opens it (manipulation does that all the
          time, and opening pauses the robot); the strip shows the tap hint while the palm is up.
-  Close: the X tab, a thumbstick press, "Devam" (resume) or "Kalibre et ve devral" (which engages the robot).
+  Close: the X tab, the same menu shortcut, Resume or Calibrate & engage.
+  View:  a short right-stick click switches immersive / corner camera on release, without pausing the robot.
   The panel is world-locked where it opened: `distance` ahead of the head along its heading, `drop` below the eyes
   (chest height), upright and turned to face the operator. Upright, not tilted toward the eyes: a panel tilted to
   face the eyes from chest height leans its lower part toward the operator, and hands held at the waist end up
@@ -19,7 +20,7 @@ Opening and closing
 Freeze while open (PLAN §6a): opening pauses an ACTIVE robot (PAUSE), and the panel keeps the robot out of ACTIVE
 while it is open (a PAUSE again if anything else engages it, at most every repause_s). A pause during the node's
 automatic stale-head pause becomes the operator's (fullbody/supervisor.py), so a head coming back cannot resume the
-robot under the panel. Closing resumes (RESUME) only a pause the panel made; "Duraklat" on the panel hands the pause
+robot under the panel. Closing resumes (RESUME) only a pause the panel made; Pause on the panel hands the pause
 to the operator (closing then leaves the robot paused).
 
 Pointers (one per side, `pointers`)
@@ -34,12 +35,12 @@ Selection
   Raycast from each pointer to the panel plane; the item under the hit point is hovered. A press (click edge) on an
   enabled item captures that pointer. Items with `hold` confirm after hold_s of continuous press on the same item
   (the ring fills); releasing or leaving earlier cancels. Steppers repeat every repeat_s while still held after
-  confirming. Durdur (freeze: the operator's pause, never a SONIC stop), the page tabs and X act on the press itself: it must never wait, and tabs and ✕ do not
-  reach the robot. Everything that reaches the robot or the view is hold-to-confirm.
+  confirming. PAUSE (the operator's pause, never a SONIC stop), the page tabs and X act on the press itself: it must never wait, and tabs and ✕ do not
+  reach the robot. Other panel actions that reach the robot or the view are hold-to-confirm.
 
-Pages (tabs): Robot (Başlat, Kalibre et ve devral, Duraklat/Devam, status), Hareket and Eller (one row per
-fullbody/settings.py KNOBS entry of that page: no knob list here), Görüntü (ego / immersive / off), Sistem
-(recalibrate, trial segment marks in the run log, rates). Durdur is on top of every page.
+Pages: Robot, Motion, Hands, View, System and Controls (the complete controller map).
+Motion and Hands follow fullbody/settings.py KNOBS. Internal page/action identifiers stay stable.
+PAUSE is immediate and appears on every page; everything else reaching the robot remains hold-to-confirm.
 """
 from __future__ import annotations
 
@@ -55,21 +56,39 @@ from xr_camera_teleop.fullbody.settings import KNOBS, UiKind
 from xr_camera_teleop.fullbody.xr_frame import SIDES, XRFrame
 from xr_camera_teleop.operator.quest.hand_menu import INDEX_KNUCKLE, HandMenu, HandMenuParams
 
-PAGES = ("robot", "hareket", "eller", "goruntu", "sistem")
-PAGE_TITLES = {"robot": "Robot", "hareket": "Hareket", "eller": "Eller", "goruntu": "Görüntü", "sistem": "Sistem"}
-VIEWS = ("ego", "immersive", "none")
-VIEW_LABELS = {"ego": "Ego", "immersive": "İmmersif", "none": "Kapalı"}
-STATE_LABELS = {"off": "KAPALI", "standby": "HAZIR", "active": "AKTİF", "paused": "DURAKLADI"}
-SONIC_LABELS = {"controlling": "kontrol ediyor", "waiting": "bekliyor", "absent": "yok"}
-MODE_LABELS = {"walk": "YÜRÜME", "hands": "ELLER"}
-MENU_HINT = "Menü: stick bas / sol avucuna dokun"
-MENU_HINT_ARMED = "Menü: sağ işaret parmağınla sol avucuna dokun"
+PAGES = ("robot", "hareket", "eller", "goruntu", "sistem", "controls")
+PAGE_TITLES = {"robot": "Robot", "hareket": "Motion", "eller": "Hands", "goruntu": "View", "sistem": "System",
+               "controls": "Controls"}
+VIEWS = ("immersive", "corner", "ego", "none")
+VIEW_LABELS = {"ego": "Window", "immersive": "Immersive", "corner": "Corner", "none": "Off"}
+STATE_LABELS = {"off": "OFF", "standby": "READY", "active": "ACTIVE", "paused": "PAUSED"}
+SONIC_LABELS = {"controlling": "controlling", "waiting": "waiting", "absent": "offline"}
+MODE_LABELS = {"walk": "WALK", "hands": "HANDS"}
+MENU_HINT = "Menu: L click / R hold · View: R click"
+MENU_HINT_ARMED = "Menu: tap left palm with right index finger"
+CONTROLLER_MAP = (
+    "Left stick: move · Right stick left/right: turn",
+    "One controller: its stick moves; no stick turning",
+    "Trigger: full close (analog) · Release all: open hand",
+    "Grip: thumb–index pinch · B/Y: thumb–middle pinch",
+    "Trigger + pinch: the other finger follows the trigger",
+    "Grip + B/Y: middle pinch wins; B/Y needs A/X released",
+    "A/X tap: pause / resume",
+    "A/X hold 1 s: calibrate and engage",
+    "A+B (right) / X+Y (left): toggle heading lock",
+    "A+B+X+Y hold 0.5 s: pause; SONIC stays running",
+    "Left stick click: menu · Right short click: camera view",
+    "Right stick hold 0.6 s: menu (one controller works too)",
+    "Camera shortcut: immersive / corner + passthrough",
+    "Menu select: trigger / hand pinch; hold 0.6 s to confirm",
+    "Menu opens paused · Red PAUSE keeps the robot paused",
+)
 
 
 @dataclass(frozen=True)
 class UiParams:
     width: float = 0.44                  # panel size, m
-    height: float = 0.28
+    height: float = 0.36
     distance: float = 0.45               # panel centre ahead of the eyes along the head's heading, m (PLAN §6a)
     drop: float = 0.28                   # and below the eyes: chest height, m
     hold_s: float = 0.6                  # hold-to-confirm (PLAN §6a)
@@ -84,6 +103,7 @@ class UiParams:
     pinch_off: float = 0.030
     shoulder: tuple = (-0.05, 0.17, -0.22)   # shoulder from the eyes in the head-yaw frame (fwd, side, up), m
     node_stale_s: float = STATUS_STALE_S
+    right_menu_hold_s: float = 0.6
 
 
 # ---------------------------------------------------------------------------------------------------- layout
@@ -132,9 +152,9 @@ def _row_items(page: str, W: float, top: float, bottom: float):
 
 
 def build_layout(p: UiParams = UiParams()) -> dict:
-    """{page: (items, labels)}; items on every page (Durdur, X, tabs) are included in each."""
+    """{page: (items, labels)}; immediate PAUSE, X and tabs appear on every page."""
     W, H = p.width, p.height
-    common = [Item("stop", (0.012, 0.010, 0.135, 0.058), "DURDUR", "button", False, "danger"),
+    common = [Item("stop", (0.012, 0.010, 0.135, 0.058), "PAUSE", "button", False, "danger"),
               Item("close", (W - 0.050, 0.010, W - 0.012, 0.058), "X", "tab", False)]
     tab_w = (W - 0.024) / len(PAGES)
     for n, page in enumerate(PAGES):
@@ -144,23 +164,26 @@ def build_layout(p: UiParams = UiParams()) -> dict:
     top, bottom = 0.116, H - 0.010
     pages = {}
     col = 0.205
-    robot = [Item("robot.start", (0.012, top, col, top + 0.044), "Başlat", "button", True, "primary"),
-             Item("robot.calibrate", (0.012, top + 0.052, col, top + 0.096), "Kalibre et ve devral", "button", True,
+    robot = [Item("robot.start", (0.012, top, col, top + 0.044), "Start", "button", True, "primary"),
+             Item("robot.calibrate", (0.012, top + 0.052, col, top + 0.096), "Calibrate & engage", "button", True,
                   "primary"),
-             Item("robot.pause", (0.012, top + 0.104, col, top + 0.148), "Duraklat", "button", True)]
+             Item("robot.pause", (0.012, top + 0.104, col, top + 0.148), "Pause", "button", True)]
     pages["robot"] = (common + robot, header + [Label("robot.status", (col + 0.015, top, W - 0.012, bottom))])
     for page in ("hareket", "eller"):
-        items, labels = _row_items(page, W, top, bottom - 0.03 if page == "eller" else bottom)
-        extra = [Label("eller.mode", (0.015, bottom - 0.03, W - 0.015, bottom))] if page == "eller" else []
+        footer = 0.07
+        items, labels = _row_items(page, W, top, bottom - footer)
+        extra = [Label("eller.mode" if page == "eller" else "heading.note",
+                       (0.015, bottom - footer, W - 0.015, bottom))]
         pages[page] = (common + items, header + labels + extra)
     vw = (W - 0.024) / len(VIEWS)
     views = [Item(f"view.{v}", (0.012 + n * vw + 0.004, top + 0.01, 0.012 + (n + 1) * vw - 0.004, top + 0.07),
                   VIEW_LABELS[v], "button", True) for n, v in enumerate(VIEWS)]
     pages["goruntu"] = (common + views, header + [Label("goruntu.note", (0.015, top + 0.085, W - 0.015, bottom))])
-    system = [Item("system.calibrate", (0.012, top, col, top + 0.044), "Yeniden kalibre et", "button", True),
-              Item("system.mark", (0.012, top + 0.052, col, top + 0.096), "Bölüm başlat", "button", True)]
+    system = [Item("system.calibrate", (0.012, top, col, top + 0.044), "Recalibrate", "button", True),
+              Item("system.mark", (0.012, top + 0.052, col, top + 0.096), "Start segment", "button", True)]
     pages["sistem"] = (common + system, header + [Label("sistem.rates", (col + 0.015, top, W - 0.012, bottom)),
                                                   Label("sistem.run", (0.012, top + 0.104, col, bottom))])
+    pages["controls"] = (common, header + [Label("controls.map", (0.015, top, W - 0.015, bottom))])
     return pages
 
 
@@ -281,7 +304,7 @@ class Request:
 @dataclass(frozen=True)
 class UiStep:
     requests: tuple = ()                 # for the node, in order
-    view: Optional[str] = None           # robot view mode chosen on the panel (the server's to apply)
+    view: Optional[str] = None           # robot view mode chosen on the panel or by shortcut (server applies)
 
 
 @dataclass(frozen=True)
@@ -328,8 +351,39 @@ def _fresh(status: Optional[NodeStatus], status_rx: Optional[float], now: float,
 def _fmt_value(key: str, v) -> str:
     kb = KNOBS[key]
     if kb.lo is None:
-        return "AÇIK" if v else "KAPALI"
+        return "ON" if v else "OFF"
     return f"{float(v):.2f}"
+
+
+def calibration_feedback(error: object) -> str:
+    """Turn source diagnostics into short operator guidance. Unknown/legacy messages never leak untranslated text."""
+    raw = str(error).lower()
+    if "reconnected" in raw or "recentered" in raw:
+        message = "Headset reference changed. Calibrate again."
+    elif "head tilted" in raw:
+        message = "Stand upright and look forward."
+    elif "head height" in raw:
+        message = "Stand at your normal height and retry."
+    elif "head moved" in raw or "head turned" in raw:
+        message = "Keep your head still and look forward."
+    elif "held for" in raw:
+        message = "Hold the neutral pose a little longer."
+    elif "head samples" in raw or "no frames" in raw:
+        message = "Waiting for enough head tracking samples."
+    else:
+        message = "Stand still, look forward, and retry calibration."
+    if "previous calibration kept" in raw:
+        message += " Previous calibration kept."
+    return message
+
+
+def calibration_message(operator: dict) -> Optional[str]:
+    if operator.get("calibration_error"):
+        return calibration_feedback(operator["calibration_error"])
+    progress = operator.get("calibrating")
+    if isinstance(progress, (float, int)) and math.isfinite(progress):
+        return f"Calibrating {max(0, min(100, round(progress * 100)))}%: stand still and look forward."
+    return None
 
 
 class Panel:
@@ -351,10 +405,12 @@ class Panel:
         self.flash: dict = {}                # item id -> until
         self._pressed: dict = {}
         self._sticks: dict = {}
+        self._right_down_at: Optional[float] = None
+        self._right_menu_fired = False
         self._last_pause = -math.inf
         self.status: Optional[NodeStatus] = None
         self.status_rx: Optional[float] = None
-        self.view = "ego"
+        self.view = "immersive"
         self.rates: dict = {}
         self.frame: Optional[XRFrame] = None
         self.now = 0.0
@@ -389,8 +445,8 @@ class Panel:
     def _pause_label(self) -> str:
         st = self.status
         if st is not None and st.state == "paused" and not self.holds_pause:
-            return "Devam"
-        return "Duraklat"
+            return "Resume"
+        return "Pause"
 
     # ------------------------------------------------------------------ step
     def step(self, now: float, frame: Optional[XRFrame], status: Optional[NodeStatus], status_rx: Optional[float],
@@ -404,7 +460,9 @@ class Panel:
         self._pressed = {s: ptr.pressed for s, ptr in ptrs.items()}
         self.flash = {k: v for k, v in self.flash.items() if v > now}
 
-        toggle = self._stick_edge(frame, now)
+        toggle, view_click = self._stick_actions(frame, now)
+        if view_click:
+            new_view = "immersive" if view == "corner" else "corner"
         if not self.open:
             if self.menu.step(frame, now) or toggle:
                 self._open(frame, now, req)
@@ -424,24 +482,44 @@ class Panel:
                 it = next((i for i in self.items() if i.contains(x, y)), None)
                 if it is not None:
                     self.hover[s] = it.id
-            new_view = self._interact(ptrs, edges, now, req)
+            new_view = self._interact(ptrs, edges, now, req) or new_view
             if self.open:
                 self._keep_frozen(now, req)
         else:
             self.capture = None
         return UiStep(tuple(req), new_view)
 
-    def _stick_edge(self, frame, now) -> bool:
-        edge = False
-        sticks = {}
-        if frame is not None and frame.connected:
-            for s in SIDES:
-                c = frame.controllers[s]
-                down = c.stamp.fresh(now, self.p.controller_timeout_s) and c.stick_press
-                sticks[s] = down
-                edge |= down and not self._sticks.get(s, False)
+    def _stick_actions(self, frame, now) -> tuple[bool, bool]:
+        """Left click: menu. Right short release: view; long hold: menu, once.
+
+        A missing/stale controller cancels a pending click, never synthesizes a release. A right hold
+        cannot change the view on release. Neither shortcut sends a grasp, calibration or heading action.
+        """
+        fresh = {s: frame is not None and frame.connected and frame.controllers[s].stamp.fresh(
+            now, self.p.controller_timeout_s) for s in SIDES}
+        sticks = {s: bool(fresh[s] and frame.controllers[s].stick_press) for s in SIDES}
+        menu = sticks["left"] and not self._sticks.get("left", False)
+        view = False
+        if not fresh["right"]:
+            self._right_down_at = None
+            self._right_menu_fired = False
+        elif sticks["right"]:
+            if not self._sticks.get("right", False):
+                self._right_down_at, self._right_menu_fired = now, False
+            if self._right_down_at is not None and now - self._right_down_at >= self.p.right_menu_hold_s:
+                if not self._right_menu_fired:
+                    menu, self._right_menu_fired = True, True
+        elif self._right_down_at is not None:
+            if not self._right_menu_fired:
+                menu |= now - self._right_down_at >= self.p.right_menu_hold_s
+                view = not menu
+            self._right_down_at = None
+        if menu:
+            # A simultaneous left click consumes the pending right click as well.
+            self._right_menu_fired = True
+            view = False
         self._sticks = sticks
-        return edge
+        return menu, view
 
     def _open(self, frame, now, req):
         if frame is None or frame.head.T is None:
@@ -499,7 +577,7 @@ class Panel:
         self.flash[it.id] = self.now + self.p.flash_s
         st = self.status
         if it.id == "stop":                            # freeze, never a SONIC stop: the operator's pause, so closing
-            req.append(Request(UiKind.PAUSE))           # the panel leaves the robot paused (Devam / A resumes)
+            req.append(Request(UiKind.PAUSE))           # the panel leaves the robot paused (Resume / A resumes)
             self.holds_pause, self._last_pause = False, self.now
         elif it.id == "close":
             self._close(req)
@@ -511,7 +589,7 @@ class Panel:
             req.append(Request(UiKind.CALIBRATE))
             self._close(req, resume=False)              # calibrating engages: the operator takes over
         elif it.id == "robot.pause":
-            if self._pause_label() == "Devam":
+            if self._pause_label() == "Resume":
                 req.append(Request(UiKind.RESUME))
                 self._close(req, resume=False)
             else:
@@ -547,10 +625,10 @@ class Panel:
         if it.id == "robot.pause":
             return self._pause_label()
         if it.id == "system.mark" and self.status is not None and self.status.segment:
-            return "Bölüm bitir"
+            return "End segment"
         if it.kind == "toggle":                      # the row shows the state; the button says what it does
             v = self.status.settings.get(it.id.split(".")[1]) if self.status is not None else None
-            return "—" if v is None else ("Kapat" if v else "Aç")
+            return "—" if v is None else ("Disable" if v else "Enable")
         return it.label
 
     def _texts(self) -> tuple:
@@ -563,19 +641,19 @@ class Panel:
     def _devices(self) -> str:
         f = self.frame
         if f is None or not f.connected:
-            return "yok"
+            return "none"
         kinds = []
-        for s, tr in (("left", "sol"), ("right", "sağ")):
+        for s in SIDES:
             if f.controllers[s].stamp.valid:
-                kinds.append(f"{tr} kontrolcü")
+                kinds.append(f"{s} controller")
             elif f.hands[s].stamp.valid:
-                kinds.append(f"{tr} el")
-        return ", ".join(kinds) or "takip yok"
+                kinds.append(f"{s} hand")
+        return ", ".join(kinds) or "no tracking"
 
     def _text(self, label_id: str, st: Optional[NodeStatus], ok: bool) -> list:
         if label_id == "header":
             if not ok:
-                return ["Node yok: robot komutları kapalı"]
+                return ["Node offline: robot controls disabled"]
             mode = MODE_LABELS.get(st.operator.get("mode"), "—")
             return [f"{STATE_LABELS.get(st.state, st.state)}  ·  {mode}  ·  SONIC {SONIC_LABELS.get(st.sonic, st.sonic)}"]
         if label_id.startswith("knob."):
@@ -584,42 +662,68 @@ class Panel:
             return [KNOBS[key].label, "—" if v is None else _fmt_value(key, v)]
         if label_id == "robot.status":
             if not ok:
-                return ["Node yanıt vermiyor.", "Durdur her zaman çalışır."]
+                return ["Node is not responding.", "PAUSE always sends a request."]
             lock = st.operator.get("heading_lock", st.settings.get("heading_lock"))
             lines = [f"Robot: {STATE_LABELS.get(st.state, st.state)}",
                      f"SONIC: {SONIC_LABELS.get(st.sonic, st.sonic)}",
-                     f"Kalibrasyon: {'var' if st.ready else 'yok'}",
-                     f"Mod: {MODE_LABELS.get(st.operator.get('mode'), '—')}",
-                     f"Yön kilidi: {'açık' if lock else 'kapalı'}",
-                     f"Giriş: {self._devices()}"]
+                     f"Calibrated: {'yes' if st.ready else 'no'}",
+                     f"Mode: {MODE_LABELS.get(st.operator.get('mode'), '—')}",
+                     f"Heading lock: {'ON' if lock else 'OFF'}",
+                     "Looking around does not turn robot" if lock else "Head turning enabled",
+                     f"Input: {self._devices()}"]
+            if st.operator.get("head_hold") and st.live:
+                lines.append("Head pose held; arm inputs continue")
+            elif st.operator.get("head_fresh"):
+                lines.append("Head tracking: live")
+            feedback = calibration_message(st.operator)
+            if feedback:
+                lines.append(feedback)
             if self.holds_pause:
-                lines.append("Panel kapanınca devam eder")
+                lines.append("Closing menu resumes its pause")
             elif st.state == "paused":
-                lines.append("Duraklatıldı: Devam ile sürdür")
+                lines.append("Paused: select Resume to continue")
+            lines.append("Full button map: Controls tab")
             return lines
+        if label_id == "heading.note":
+            return ["Heading lock ON: looking around does not turn the robot.",
+                    "OFF: enable head turning. This is an opt-in setting.",
+                    "Right-stick turning works with Heading lock ON or OFF."]
         if label_id == "eller.mode":
             mode = MODE_LABELS.get(st.operator.get("mode"), "—") if ok else "—"
-            return [f"Mod: {mode}  ·  Giriş: {self._devices()}"]
+            return [f"Mode: {mode} · Input: {self._devices()}",
+                    "Trigger: close · Grip: index · B/Y: middle pinch",
+                    "Full button map and safety shortcuts: Controls tab"]
         if label_id == "goruntu.note":
-            return ["Robot kamerası (stereo).", "Ego: önde pencere, İmmersif: tüm görüş."]
+            return [f"Camera view: {VIEW_LABELS.get(self.view, self.view)} (stereo)",
+                    "Immersive: fills the headset view; edges may be cropped.",
+                    "Corner: small lower-right image; room visible around it.",
+                    "Window: centered image · Off: hide robot camera.",
+                    "Right stick short click: immersive / corner.",
+                    "Choose Pass-through in the browser to see your room.",
+                    "An opaque VR session cannot show Quest passthrough."]
+        if label_id == "controls.map":
+            return list(CONTROLLER_MAP)
         if label_id == "sistem.rates":
             r = self.rates
             lines = []
             if "head_hz" in r:
-                lines.append(f"Kafa {r['head_hz']:.0f} Hz")
-                lines.append(f"El L/R {r['hand_hz'][0]:.0f}/{r['hand_hz'][1]:.0f} · "
-                             f"Kontrolcü {r['ctrl_hz'][0]:.0f}/{r['ctrl_hz'][1]:.0f} Hz")
+                lines.append(f"Head {r['head_hz']:.0f} Hz")
+                lines.append(f"Hands L/R {r['hand_hz'][0]:.0f}/{r['hand_hz'][1]:.0f} Hz")
+                lines.append(f"Controllers L/R {r['ctrl_hz'][0]:.0f}/{r['ctrl_hz'][1]:.0f} Hz")
             if r.get("camera_fps") is not None:
-                lines.append(f"Kamera {r['camera_fps']:.0f} fps · yaş {r['camera_age_ms']:.0f} ms")
+                lines.append(f"Camera {r['camera_fps']:.0f} fps · age {r['camera_age_ms']:.0f} ms")
             if ok:
-                lines.append(f"Node {st.rate_hz:.0f} Hz · gecikmiş tik {st.overruns}")
-                head = st.ages_ms.get("head")
-                lines.append(f"Kafa yaşı {'—' if head is None else f'{head:.0f} ms'}")
+                lines.append(f"Node {st.rate_hz:.0f} Hz · overruns {st.overruns}")
+                age = st.operator.get("head_age_s")
+                head = age * 1000 if isinstance(age, (float, int)) else st.ages_ms.get("head")
+                lines.append(f"Head age {'—' if head is None else f'{head:.0f} ms'}")
+                if st.operator.get("head_hold") and st.live:
+                    lines.append("Head pose held; arm inputs continue")
             return lines
         if label_id == "sistem.run":
             if not ok:
                 return []
-            return [f"Kayıt: {st.run or 'kapalı'}", f"Bölüm: {'açık' if st.segment else 'yok'} ({st.marks})"]
+            return [f"Run: {st.run or 'off'}", f"Segment: {'active' if st.segment else 'none'} ({st.marks})"]
         return []
 
     def picture(self) -> PanelPicture:
@@ -639,22 +743,27 @@ class Panel:
     def strip(self) -> StripPicture:
         st, ok = self.status, self.node_ok()
         if not ok:
-            return StripPicture((("NODE YOK", "bad"), self._menu_hint()))
+            return StripPicture((("NODE OFFLINE", "bad"), self._menu_hint()))
         tone = {"active": "ok", "paused": "warn", "standby": "ok", "off": "bad"}.get(st.state, "warn")
         segs = [(STATE_LABELS.get(st.state, st.state), tone)]
         mode = st.operator.get("mode")
         if mode in MODE_LABELS:
             segs.append((MODE_LABELS[mode], "ok"))
         if st.operator.get("heading_lock", st.settings.get("heading_lock")):
-            segs.append(("KİLİT", "warn"))
+            segs.append(("HEADING LOCK", "warn"))
         if st.sonic != "controlling":
             segs.append((f"SONIC {SONIC_LABELS.get(st.sonic, st.sonic)}", "bad"))
         if st.state in ("standby", "paused") and not st.ready:
-            segs.append(("kalibre et", "warn"))
-        if not st.live:
-            segs.append(("kafa verisi yok", "bad"))
+            segs.append(("calibrate", "warn"))
+        if st.operator.get("head_hold") and st.live:
+            segs.append(("Head pose held · arm inputs continue", "dim"))
+        elif not st.live:
+            segs.append(("Tracking unavailable", "bad"))
+        feedback = calibration_message(st.operator)
+        if feedback:
+            segs.append((feedback, "warn"))
         if st.segment:
-            segs.append(("● bölüm", "warn"))
+            segs.append(("● segment", "warn"))
         segs.append(self._menu_hint())
         return StripPicture(tuple(segs))
 

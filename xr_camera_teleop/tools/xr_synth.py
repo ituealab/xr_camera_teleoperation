@@ -21,7 +21,7 @@ controller 1.5 s, PLAN §6 "hand <-> controller switches stall the head 0.6-1.5 
 
 A scenario (`SCENARIOS`) is a `Script` of named segments, each a function of its local time and the pose the previous
 segment ended in. Most start with `intro` (controllers in hand, A held 1.3 s standing still: calibrate, START,
-ENGAGE; then settle while the robot lands from the gantry) and end with `outro` (both grips + trigger: STOP).
+ENGAGE; then settle while the robot lands from the gantry) and end with `outro` (both face-button pairs: STOP).
 """
 from __future__ import annotations
 
@@ -201,7 +201,7 @@ def outro(sc: Script) -> Script:
     if not sc.end.pads:
         sc.to_controllers()
         sc.hold(1.0, "controllers")
-    sc.press(1.0, "both grips + trigger: STOP", squeeze=True, trigger=True)
+    sc.press(1.0, "both face-button pairs: STOP", a=True, b=True)
     return sc.hold(3.0, "end")
 
 

@@ -6,7 +6,7 @@ test_panel_drives_the_node            XR_E2E=1. Quest server + fullbody_node (no
 test_panel_runs_the_sim_robot         XR_E2E_SIM=1. The whole stack (deploy/xr_fullbody_sim.sh: sim, SONIC, camera
                                       bridge, Quest server, node --source quest) on its fixed ports: Başlat stands
                                       the robot, a setting is changed by pinch, Kalibre et ve devral engages, the
-                                      the hand menu gesture opens the panel (robot paused) and closing resumes, Durdur stops SONIC,
+                                      the hand menu gesture opens the panel (robot paused) and closing resumes, PAUSE keeps SONIC running,
                                       the Görüntü modes switch, the robot view shows the sim camera, and the image
                                       latency is measured. Only one stack can run on the machine (DDS domain 42):
                                       run it under the stack lock. XR_E2E_OUT=dir keeps the evidence.
@@ -100,7 +100,7 @@ def test_panel_drives_the_node(tmp_path):
             st = q.wait_for(lambda s: s["node"] and s["node"]["live"] and s, 20, "node status, live head")
             assert st["node"]["state"] == "off" and st["node"]["settings"]["speed_scale"] == 1.0
 
-            q.stick_press("right")                                       # controller: open, page, setting
+            q.stick_press("left")                                       # controller: open, page, setting
             assert q.state()["ui"]["open"]
             q.press_item("tab.hareket", 0.2)
             q.press_item("set.speed_scale.dec", 0.8)
@@ -112,8 +112,8 @@ def test_panel_drives_the_node(tmp_path):
             q.press_item("set.fingers", 0.8, via="hand")
             q.wait_for(lambda s: s["node"]["settings"]["fingers"] is False, 3, "fingers off")
             q.press_item("stop", 0.2, via="hand")                       # immediate
-            st = q.wait_for(lambda s: s["node"]["last_ui_seq"] >= 3 and s, 3, "stop delivered")
-            assert [a["kind"] for a in st["actions"]] == ["set", "set", "stop"]
+            st = q.wait_for(lambda s: s["node"]["last_ui_seq"] >= 3 and s, 3, "pause delivered")
+            assert [a["kind"] for a in st["actions"]] == ["set", "set", "pause"]
     finally:
         node.send_signal(signal.SIGINT)
         node.wait(timeout=20)
@@ -124,7 +124,7 @@ def test_panel_drives_the_node(tmp_path):
     ticks = [r for r in read_records(run) if r["k"] == "tick"]
     received = [a for r in ticks for a in r["ui"]]
     assert [(a["kind"], a["key"], a["value"]) for a in received] == [("set", "speed_scale", 0.9),
-                                                                    ("set", "fingers", False), ("stop", None, None)]
+                                                                    ("set", "fingers", False), ("pause", None, None)]
     assert ticks[-1]["settings"]["speed_scale"] == pytest.approx(0.9) and ticks[-1]["settings"]["fingers"] is False
     assert any("panel: speed_scale = 0.9" in n for r in ticks for n in r["notes"])
     assert fullbody_replay.replay(run)["passed"]
@@ -206,7 +206,7 @@ def test_panel_runs_the_sim_robot(tmp_path):
             q.cmd(bitmaps=1)                                             # start the decode log now
 
             # 1. Başlat with the controller ray: SONIC starts, the robot stands (STANDBY)
-            q.stick_press("right")
+            q.stick_press("left")
             q.press_item("robot.start", 0.8)
             t_mark["start"] = time.time()
             st = q.wait_for(lambda s: s["node"]["state"] == "standby" and s, 90, "STANDBY after Başlat")
@@ -255,25 +255,29 @@ def test_panel_runs_the_sim_robot(tmp_path):
             q.press_item("close", 0.2, via="hand")
             q.wait_for(lambda s: s["node"]["state"] == "active", 5, "resumed after closing")
 
-            # 5. Görüntü modes (controller), then Durdur
+            # 5. Camera modes (controller), then immediate operator PAUSE
             q.mode("controller")
             q.wait_for(lambda s: s["node"]["operator"].get("mode") == "walk", 10, "WALK with a controller")
-            q.stick_press("right")
+            q.stick_press("left")
             q.wait_for(lambda s: s["ui"]["open"] and s["node"]["state"] == "paused", 5, "panel open, paused")
             q.press_item("tab.goruntu", 0.2)
-            for mode in ("immersive", "none", "ego"):
+            for mode in ("immersive", "corner", "none", "ego"):
                 q.press_item(f"view.{mode}", 0.8)
                 assert q.get("/health")["view"] == mode
                 time.sleep(2.5)                                          # the rate window is 2 s
                 ev[f"view_hz_{mode}"] = round(q.get("/health")["view_hz"], 1)
             frames = q.get("/frames")
             bitmaps = q.cmd(bitmaps=1)["bitmaps"]
+            previous = q.state()["node"]["last_ui_seq"]
             q.press_item("stop", 0.2)
-            t_mark["stop"] = time.time()
-            st = q.wait_for(lambda s: s["node"]["state"] == "off" and s, 10, "OFF after Durdur")
-            ev["stop_to_off_s"] = round(time.time() - t_mark["stop"], 2)
-            q.wait_for(lambda s: s["node"]["sonic"] != "controlling", 10, "SONIC released the robot")
-            ev["stop_to_sonic_released_s"] = round(time.time() - t_mark["stop"], 2)
+            st = q.wait_for(lambda s: s["node"]["last_ui_seq"] > previous and s, 3, "PAUSE delivered")
+            assert st["node"]["state"] == "paused" and st["node"]["sonic"] == "controlling"
+            assert not st["ui"]["holds_pause"]
+            q.press_item("close", 0.2)
+            st = q.state()
+            assert not st["ui"]["open"] and st["node"]["state"] == "paused"
+            assert st["node"]["sonic"] == "controlling" and st["node"]["last_ui_seq"] == previous + 1
+            ev["operator_pause_preserved_on_close"] = True
 
             sub = zmq.Context.instance().socket(zmq.SUB)                 # one robot-view frame as evidence
             sub.setsockopt(zmq.SUBSCRIBE, b"")
@@ -301,10 +305,10 @@ def test_panel_runs_the_sim_robot(tmp_path):
     assert all(f["sim_time"] is not None for f in frames) and len(frames) > 100       # the sim camera, not a test card
     ev["upright_while_standing"] = upright_fraction(run_dir, t_mark["standing"] - 3.0, t_mark["standing"])
     assert ev["upright_while_standing"] == 1.0
-    assert ev["view_hz_none"] == 0.0 and ev["view_hz_ego"] > 20
+    assert ev["view_hz_none"] == 0.0 and ev["view_hz_ego"] > 20 and ev["view_hz_corner"] > 20
     ticks = [r for r in read_records(run_dir) if r["k"] == "tick"]
     kinds = [a["kind"] for r in ticks for a in r["ui"]]
-    for k in ("start", "set", "calibrate", "pause", "resume", "stop"):
+    for k in ("start", "set", "calibrate", "pause", "resume"):
         assert k in kinds, (k, kinds)
     assert any(r["settings"]["speed_scale"] == pytest.approx(0.9) for r in ticks)
     lat = view_latency.image_path(view_latency.match(frames, bitmaps))

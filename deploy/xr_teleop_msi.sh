@@ -49,7 +49,7 @@ case "${1:-start}" in
   start)
     shift || true
     source_=wilor
-    view=ego
+    view=immersive
     for arg in "$@"; do
       case "$arg" in
         --quest) source_=quest ;;

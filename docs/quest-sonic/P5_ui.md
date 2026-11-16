@@ -1,5 +1,11 @@
 # P5 — Robot gözüyle görüntü ve headset arayüzü
 
+**Current operator instructions (2026-11-16): [Quest operator interface](QUEST_UI.md).** The headset now uses English,
+starts with an immersive camera view, and offers a corner camera over transparent Quest passthrough. Left-stick
+click or right-stick hold opens the menu; right short click switches camera views. Heading lock ON prevents head
+turning. The notes below describe historical measurements and include older labels and mappings: the red panel
+button is now **PAUSE** and keeps SONIC running; earlier claims that it stops SONIC no longer apply.
+
 Tarih: 2026-11-12. Makine: MSI Raider 16 (GPU 145 W), SONIC `a0732b6` prebuilt deploy, MuJoCo 3.15, Vuer 0.1.6.
 Doğrulama insansız yapıldı: birim testleri ve headless Chrome + IWER Meta Quest emülatörü (GPU'da), gerçek sim ve SONIC
 ile (§5). Headset bu gece kullanılmadı.
@@ -248,7 +254,7 @@ olan devralır. Aynı headset'in Wi-Fi kopması sonrası yarım açık soketi de
   `calibrating` doldurur; node değiştirmeden yayınlar ve log'a yazar. Panelin "Mod" ve şeridin "KİLİT"i buradan.
 - `quest_source.py` panel eylemlerini olaya çevirir (CALIBRATE → kalibre + ENGAGE, START/STOP/PAUSE/RESUME aynen);
   SET'i node uygular, kaynak `OperatorData.settings`'i okur.
-- Hareket sayfasındaki "Yön kilidi" satırı **ayarı** gösterir; B/Y ya da çömelme kilidi değiştirdiyse geçerli kilit
+- Hareket sayfasındaki "Yön kilidi" satırı **ayarı** gösterir; A+B / X+Y ya da çömelme kilidi değiştirdiyse geçerli kilit
   şeritte ve Robot sayfasında (`status.heading_lock`) görünür. Kaynağın kuralı "son yazan kazanır": düğmeye basmak
   ayarı değiştirir ve kilit ona uyar.
 

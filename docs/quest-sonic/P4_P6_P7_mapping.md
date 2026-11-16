@@ -24,8 +24,8 @@ data/xr-env/bin/python -m xr_camera_teleop.tools.xr_frame_drop_pointers data/ful
 ```
 
 `fullbody_sim_test --xr` her sentetik akışı node'a `--source quest --xr-replay` ile verir: gerçek `QuestSource` →
-node → SONIC → MuJoCo. Akış A tuşunu 1.3 s basılı tutarak kalibre eder, SONIC'i başlatır ve devralır; sonunda iki
-grip + tetik ile STOP gönderir. Her koşudan sonra replay testi node'un venv'inde çalışır (Dex3 retarget'ı
+node → SONIC → MuJoCo. Akış A tuşunu 1.3 s basılı tutarak kalibre eder, SONIC'i başlatır ve devralır; sonunda
+A+B+X+Y ile STOP gönderir. Her koşudan sonra replay testi node'un venv'inde çalışır (Dex3 retarget'ı
 dex-retargeting ister, sim venv'inde yok).
 
 ## 2. Yapı
@@ -33,8 +33,8 @@ dex-retargeting ister, sim venv'inde yok).
 Bir tick'te `QuestSource.step` (saf, deterministik; replay birebir):
 
 ```
-OperatorData ─┬─ gestures.py ───────────┐  A/X 1 s → kalibre + devral; A/X kısa → duraklat/devam; B/Y → yön kilidi;
- frame         │ (kontrolcü butonları)   ├─► events   iki grip + tetik 0.5 s → STOP
+OperatorData ─┬─ gestures.py ───────────┐  A/X 1 s → kalibre + devral; A/X kısa → duraklat/devam; A+B / X+Y → yön kilidi;
+ frame         │ (kontrolcü butonları)   ├─► events   A+B+X+Y 0.5 s → STOP
  ui (panel) ───┤ panel UiAction ─────────┘            START/STOP/PAUSE/RESUME aynen; CALIBRATE → kalibre + devral
  settings      ├─ calibration.py (CalibrationWindow: son 1 s) → Calibration (ready)
                ├─ operator_mode.py → WALK (kontrolcü var) | HANDS (kontrolcü yok)          (D8)
@@ -78,8 +78,9 @@ Node, supervisor, types, settings, sonic/* değişmedi. Ayarların hepsi `Operat
 |---|---|
 | A veya X 1 s basılı (dik dur, ileri bak) | Son 1 s'nin karelerinden kalibrasyon; SONIC kapalıysa START, ayakta durunca ENGAGE; zaten ACTIVE ise PAUSE + ENGAGE (yön yeniden çapalanır, robot dönmez). Kalibrasyon reddedilirse buton basılıyken yeniden denenir. |
 | A veya X kısa (< 0.5 s) | ACTIVE → PAUSE, PAUSED → RESUME |
-| B veya Y | Yön kilidi aç/kapa (panel ayarıyla "son yazan kazanır"; squat'ta kendiliğinden kilitli) |
-| İki grip + tetik 0.5 s (iki kontrolcü) | STOP |
+| Aynı kontrolcüde A+B veya X+Y | Yön kilidi aç/kapa; A/X kalibre/duraklat isteğini bırakana kadar tüketir |
+| Yan grip / B veya Y basılı | Başparmak–işaret / başparmak–orta pinch; ikisinde B/Y öncelikli. Tetik + pinch diğer parmağı kapalı tutar; bırakınca mevcut tetik hedefine döner. [MuJoCo doğrulaması](DEX3_GRASPS.md) |
+| A+B+X+Y 0.5 s (iki kontrolcü) | STOP (duraklatır, SONIC çalışır); kavrama kombinasyonları STOP yapmaz |
 | Panel | START / STOP / PAUSE / RESUME aynen; "Kalibre et ve devral" = A/X 1 s ile aynı (4 s içinde uygun poz beklenir) |
 
 `OperatorInput.status` (panel ve log için, düz değerler): `mode` (walk/hands; ilk girdiden önce yok),

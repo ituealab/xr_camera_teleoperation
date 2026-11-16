@@ -68,7 +68,7 @@ def test_hold_a_calibrates_starts_and_engages():
 
 def test_short_press_pauses_and_resumes_and_stop_combo_freezes():
     sc = intro(Script()).press(0.2, "pause", a=True).hold(1.0).press(0.2, "resume", a=True).hold(1.0)
-    sc.press(1.0, "stop", squeeze=True, trigger=True).hold(1.0)
+    sc.press(1.0, "stop", a=True, b=True).hold(1.0)
     _, ticks = run(sc)
     ev = [e for tk in ticks for e in tk.input.events]
     assert ev == [Event.START, Event.ENGAGE, Event.PAUSE, Event.RESUME, Event.PAUSE]   # the combo freezes, SONIC runs
@@ -141,8 +141,11 @@ def test_crouch_squats_and_locks_heading():
 
 
 def test_heading_lock_last_writer_wins():
-    # the lock is on by default (configs/fullbody.yaml): B turns it off, B again on, and the last press holds
-    sc = intro(Script()).hold(1.0).press(0.2, "B", b=True).hold(0.5).press(0.2, "B", b=True).hold(0.5)
+    # The lock is on by default: one controller's A+B chord toggles it, independently of B's pinch.
+    sc = intro(Script()).hold(1.0)
+    for _ in range(2):
+        sc.hold(0.2, "A+B", pads={"left": Pad(), "right": Pad(a=True, b=True)})
+        sc.hold(0.5, pads=controller_pads())
     sc.ramp(2.0, "turn", body_yaw=math.radians(90)).hold(2.0)
     core, ticks = run(sc)
     assert ticks[-1].input.status["heading_lock"] is True
@@ -249,3 +252,23 @@ def test_a_failed_recalibration_takes_over_with_the_calibration_in_place():
     assert ticks[int(seg["paused"].t1 / DT) - 1].sup.state.value == "paused"
     assert "tilted" in ticks[int((seg["look down"].t0 + 2.0) / DT)].input.status.get("calibration_error", "")
     assert ticks[-1].sup.state.value == "active"
+
+
+def test_all_grasps_and_release_through_quest_source_do_not_pause_or_change_heading():
+    from xr_camera_teleop.fullbody.hands import controller_target
+    from xr_camera_teleop.tools.dex3_grasps import MODES
+    sc = intro(Script()).hold(1.0)
+    for name, c in MODES.items():
+        sc.hold(1.5, name, pads={s: Pad(trigger=bool(c.trigger), squeeze=bool(c.squeeze), b=c.b) for s in SIDES})
+    sc.hold(1.5, "released", pads=controller_pads())
+    _, ticks = run(sc)
+    assert [e for tk in ticks for e in tk.input.events] == [Event.START, Event.ENGAGE]
+    for segment in sc.segments:
+        if segment.name not in MODES and segment.name != "released":
+            continue
+        tk = ticks[int(segment.t1 / DT) - 1]
+        control = MODES.get(segment.name, MODES["open"])
+        for side in SIDES:
+            np.testing.assert_allclose(getattr(tk.sup.cmd.hands, side), controller_target(
+                QuestParams.from_config(CFG["quest"]).hands, side, control), atol=1e-6)
+        assert tk.sup.state is State.ACTIVE and tk.input.status["heading_lock"] is True

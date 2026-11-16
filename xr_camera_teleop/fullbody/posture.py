@@ -26,11 +26,9 @@ Crouch, a discrete stationary squat (D7): drop corrected for lean, dh = (ref_z -
                     the height makes SONIC replan
   SQUAT  -> RISING  dh < exit_m, the stick deflected, or crouching disabled: legs IDLE for rise_s (SONIC needs ~1.3 s
                     to stand up, P1; the source cannot see the pelvis), then STAND. A new crouch may start meanwhile.
-  SQUAT  -> KNEEL   dh > kneel_enter_m for kneel_hold_s: the operator goes down to the floor. SONIC's squat cannot reach
-                    it (sim: its lowest squat holds the hands >= 0.34 m above the floor, and lower wrist targets make
-                    it lean back and fall); its two-knee kneel bends forward over the knees and brings the hands to
-                    the floor (D7, docs/quest-sonic/P4_P6_P7_mapping.md §9). The arms widen their limits (arms.py).
-  KNEEL  -> RISING  dh < kneel_exit_m, the stick deflected, or crouching disabled: legs IDLE for kneel_rise_s.
+  Deep forward bends enter BEND, never automatic kneeling. `floor_bend` is a slow 0..1
+  request mapped by NodeCore to the SONIC streamed joint reference at 75% amplitude.
+  Ordinary vertical squats continue through the SONIC locomotion planner. See LIVE_BEND.md.
 """
 from __future__ import annotations
 
@@ -51,7 +49,8 @@ from xr_camera_teleop.operator.filters import HysteresisQuantizer, step_dt
 class Crouch(str, Enum):
     STAND = "stand"
     SQUAT = "squat"
-    KNEEL = "kneel"
+    KNEEL = "kneel"             # legacy enum, no longer entered automatically
+    BEND = "bend"
     RISING = "rising"
 
 
@@ -61,7 +60,7 @@ class PostureParams:
     shoulders_below_neck: float = 0.09          # shoulder line below the neck pivot, along the torso (m)
     torso_neutral: tuple = (-0.004, 0.0, 0.054)  # torso_link position in the pelvis frame (= postures.neutral)
     gain: float = 1.0                           # lean -> torso angle (times settings.lean_gain)
-    pitch_fwd_max_deg: float = 30.0             # waist limits of the command (G1 waist pitch/roll joints: +-30 deg)
+    pitch_fwd_max_deg: float = math.degrees(0.52)  # actual MJCF waist pitch/roll limits: +-0.52 rad
     pitch_back_max_deg: float = 10.0
     roll_max_deg: float = 0.0               # no sideways torso lean (user choice): pitch only
     rate_rad_s: float = 0.5                     # PLAN §5: <= 0.5 rad/s
@@ -76,10 +75,27 @@ class PostureParams:
     h_max: float = 0.75
     height_step: float = 0.03
     height_band: float = 0.6
-    kneel_enter_m: float = 0.55                 # drop beyond this (squat already at h_min since 0.5) for kneel_hold_s
+    floor_enter_pitch_deg: float = 25.0
+    floor_enter_drop_m: float = 0.25
+    floor_exit_drop_m: float = 0.12
+    floor_full_drop_m: float = 0.65
+    floor_hold_s: float = 0.4
+    floor_rate_s: float = 0.20
+    # Legacy config keys remain accepted, but automatic kneeling has been removed.
+    kneel_enter_m: float = 0.55
     kneel_hold_s: float = 0.5
     kneel_exit_m: float = 0.40
-    kneel_rise_s: float = 2.0                   # kneel -> standing takes SONIC longer than a squat
+    kneel_rise_s: float = 2.0
+
+    def __post_init__(self):
+        if not 0 <= self.floor_exit_drop_m < self.floor_enter_drop_m < self.floor_full_drop_m:
+            raise ValueError("floor drop thresholds must be ordered: exit < enter < full")
+        if not math.isfinite(self.floor_rate_s) or self.floor_rate_s <= 0:
+            raise ValueError("floor_rate_s must be finite and positive")
+        if not math.isfinite(self.floor_hold_s) or self.floor_hold_s < 0:
+            raise ValueError("floor_hold_s must be finite and nonnegative")
+        if not 0 < self.floor_enter_pitch_deg < 90:
+            raise ValueError("floor_enter_pitch_deg must be between 0 and 90")
 
     @classmethod
     def from_config(cls, cfg: dict) -> "PostureParams":
@@ -101,7 +117,8 @@ class PostureOut:
     roll: float
     drop: float                     # dh (m)
     crouch: Crouch
-    height: Optional[float]         # SONIC squat height in SQUAT, else None
+    height: Optional[float]         # SONIC planner squat height (ordinary vertical squats)
+    floor_bend: float = 0.0         # NodeCore -> SONIC streamed joint reference, capped at 75% amplitude
 
     @property
     def walk_blocked(self) -> bool:
@@ -110,7 +127,7 @@ class PostureOut:
     @property
     def legs(self) -> Optional[BaseCmd]:
         """What the crouch commands the legs (overriding walking), or None when standing."""
-        if self.crouch is Crouch.SQUAT:
+        if self.crouch in (Crouch.SQUAT, Crouch.BEND):
             return BaseCmd(Mode.SQUAT, height=self.height)
         if self.crouch is Crouch.KNEEL:
             return BaseCmd(Mode.KNEEL)
@@ -133,12 +150,12 @@ class Posture:
         self.reset_state()
 
     def reset_state(self):
-        self.pitch_cmd = self.roll_cmd = 0.0
+        self.pitch_cmd = self.roll_cmd = self.floor_bend = 0.0
         self.crouch = Crouch.STAND
         self._t: Optional[float] = None
         self._idle_since: Optional[float] = None
         self._deep_since: Optional[float] = None
-        self._kneel_since: Optional[float] = None
+        self._floor_since: Optional[float] = None
         self._rise_until = 0.0
         self._quant.reset()
 
@@ -159,8 +176,8 @@ class Posture:
 
     def _command(self, pitch: float, roll: float, settings: OperatorSettings, dt: float):
         p, g = self.p, self.p.gain * settings.lean_gain
-        tp = min(math.radians(p.pitch_fwd_max_deg), max(-math.radians(p.pitch_back_max_deg), g * pitch))
-        tr = min(math.radians(p.roll_max_deg), max(-math.radians(p.roll_max_deg), g * roll))
+        tp = min(0.52, math.radians(p.pitch_fwd_max_deg), max(-min(0.52, math.radians(p.pitch_back_max_deg)), g * pitch))
+        tr = min(0.52, math.radians(p.roll_max_deg), max(-min(0.52, math.radians(p.roll_max_deg)), g * roll))
         step = p.rate_rad_s * dt
         self.pitch_cmd += min(step, max(-step, tp - self.pitch_cmd))
         self.roll_cmd += min(step, max(-step, tr - self.roll_cmd))
@@ -172,21 +189,24 @@ class Posture:
         elif self._idle_since is None:
             self._idle_since = now
         idle = self._idle_since is not None and now - self._idle_since >= p.stick_idle_s - 1e-9
-        if self.crouch is Crouch.KNEEL:
-            if drop < p.kneel_exit_m or stick_deflected or not settings.crouch_enabled:
-                self.crouch, self._rise_until, self._deep_since = Crouch.RISING, now + p.kneel_rise_s, None
+        if self.crouch is Crouch.BEND:
+            if self._neck_drop < p.floor_exit_drop_m or stick_deflected or not settings.crouch_enabled:
+                self.crouch, self._rise_until = Crouch.RISING, now + max(p.rise_s, self.floor_bend / p.floor_rate_s)
+                self._deep_since = self._floor_since = None
+            return
+        wants_floor = (settings.crouch_enabled and idle and self._neck_drop > p.floor_enter_drop_m
+                       and self._pitch > math.radians(p.floor_enter_pitch_deg))
+        if not wants_floor:
+            self._floor_since = None
+        elif self._floor_since is None:
+            self._floor_since = now
+        if wants_floor and now - self._floor_since >= p.floor_hold_s - 1e-9:
+            self.crouch = Crouch.BEND
+            self._quant.reset()
             return
         if self.crouch is Crouch.SQUAT:
             if drop < p.exit_m or stick_deflected or not settings.crouch_enabled:
                 self.crouch, self._rise_until, self._deep_since = Crouch.RISING, now + p.rise_s, None
-                self._quant.reset()
-                return
-            if drop <= p.kneel_enter_m:
-                self._kneel_since = None
-            elif self._kneel_since is None:
-                self._kneel_since = now
-            if self._kneel_since is not None and now - self._kneel_since >= p.kneel_hold_s - 1e-9:
-                self.crouch, self._kneel_since = Crouch.KNEEL, None
                 self._quant.reset()
             return
         if self.crouch is Crouch.RISING and now >= self._rise_until:
@@ -197,7 +217,7 @@ class Posture:
         elif self._deep_since is None:
             self._deep_since = now
         if deep and now - self._deep_since >= p.enter_hold_s - 1e-9:
-            self.crouch, self._kneel_since = Crouch.SQUAT, None
+            self.crouch, self._floor_since = Crouch.SQUAT, None
 
     # ------------------------------------------------------------------ step
     def step(self, now: float, T_head, psi_body: float, waist_yaw: float, stick_deflected: bool,
@@ -214,7 +234,11 @@ class Posture:
         pitch, roll = self.lean(n, psi_body, ref)
         drop = float(ref[2] - n[2]) - self.Ln * (1.0 - math.cos(pitch) * math.cos(roll))
         self._command(pitch, roll, settings, dt)
+        self._neck_drop, self._pitch = float(ref[2] - n[2]), pitch
         self._crouch(now, drop, stick_deflected, settings)
+        goal = min(1.0, max(0.0, self._neck_drop / p.floor_full_drop_m)) if self.crouch is Crouch.BEND else 0.0
+        step = p.floor_rate_s * dt
+        self.floor_bend += min(step, max(-step, goal - self.floor_bend))
 
         R_lean = rot_y(self.pitch_cmd) @ rot_x(self.roll_cmd)
         torso_lean = pose(R_lean, p.torso_neutral)
@@ -224,7 +248,7 @@ class Posture:
                                    self.roll_cmd / g if g > 1e-6 else 0.0, self.Ln)
         shoulders = T_op @ pose(p=[0.0, 0.0, self.Ln - p.shoulders_below_neck])
         height = None
-        if self.crouch is Crouch.SQUAT:
+        if self.crouch in (Crouch.SQUAT, Crouch.BEND):
             height = min(p.h_max, max(p.h_min, self._quant(p.h_stand - p.k_h * drop)))
         return PostureOut(torso=torso, torso_lean=torso_lean, shoulders=shoulders, pitch=pitch, roll=roll,
-                          drop=drop, crouch=self.crouch, height=height)
+                          drop=drop, crouch=self.crouch, height=height, floor_bend=self.floor_bend)

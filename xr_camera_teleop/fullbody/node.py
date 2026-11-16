@@ -64,6 +64,7 @@ from xr_camera_teleop.fullbody.xr_frame import to_dict as xr_frame_to_dict
 from xr_camera_teleop.paths import CONFIGS
 from xr_camera_teleop.sonic import protocol
 from xr_camera_teleop.sonic.adapter import planner_fields
+from xr_camera_teleop.sonic.bend import BendStream, REFERENCE
 from xr_camera_teleop.sonic.lifecycle import Lifecycle, LifecycleParams, LifecycleStep, Phase, SonicObservation
 
 CONFIG = CONFIGS / "fullbody.yaml"
@@ -109,6 +110,9 @@ class Tick:
     sup: SupervisorStep
     planner: dict                       # protocol.planner() keyword arguments
     panel_notes: tuple = ()
+    motion: Optional[dict] = None        # SONIC v1 pose, or no pose; planner_mode selects the binary mode
+    reference_body_q: Optional[np.ndarray] = None
+    planner_mode: bool = True
 
     @property
     def notes(self) -> tuple:
@@ -126,6 +130,8 @@ class NodeCore:
         self.settings = OperatorSettings.from_dict(fullbody_cfg.get("operator_settings"))
         self.segment = False                # a trial bracket (MARK start) is open
         self.marks = 0
+        self.bend = BendStream()
+        self._planner_mode = True
 
     def _apply_panel(self, actions: tuple) -> tuple[tuple, tuple]:
         """SET and MARK are the node's; the rest goes to the source. Returns (actions for the source, notes)."""
@@ -148,7 +154,8 @@ class NodeCore:
                 passed.append(a)
         return tuple(passed), tuple(notes)
 
-    def step(self, now: float, data: OperatorData, obs: SonicObservation, node_events: tuple = ()) -> Tick:
+    def step(self, now: float, data: OperatorData, obs: SonicObservation, node_events: tuple = (),
+             body_q=None) -> Tick:
         """`data` is what the operator side delivered: the latest frame and the panel actions received since the
         previous tick (`data.ui`; its `settings` are not read, the node owns them)."""
         ui, panel_notes = self._apply_panel(tuple(data.ui))
@@ -158,7 +165,27 @@ class NodeCore:
             inp = replace(inp, events=tuple(inp.events) + tuple(node_events))
         life = self.lifecycle.step(now, obs, start=Event.START in inp.events, stop=Event.STOP in inp.events)
         sup = self.supervisor.step(now, inp, life.phase is Phase.RUNNING)
-        return Tick(now, tuple(data.ui), seen, inp, life, sup, planner_fields(sup.cmd), panel_notes)
+        bend_phase = self.bend.phase
+        motion = self.bend.step(now, inp.status.get("floor_bend", 0.),
+                                sup.state is State.ACTIVE and inp.live and inp.ready,
+                                life.phase is Phase.RUNNING, sup.cmd, body_q,
+                                head_hold=bool(inp.status.get("head_hold", False)))
+        fields = self.bend.planner_fields(planner_fields(sup.cmd))
+        # STOP must keep the selected binary mode. Switching STREAMED -> PLANNER
+        # at the same time triggers upstream's blocking planner initialization
+        # before shutdown, delaying its damping-only motor command by >5 seconds.
+        if life.phase is not Phase.STOPPING:
+            self._planner_mode = motion is None
+        if self.bend.phase != bend_phase:
+            panel_notes += (f"SONIC bend: {bend_phase} -> {self.bend.phase}",)
+        if motion is not None:
+            inp = replace(inp, status={**inp.status, "sonic_bend": self.bend.phase,
+                                       "sonic_bend_amplitude": round(self.bend.amount, 4),
+                                       "sonic_bend_wrist_limit_m": .015})
+        elif self.bend.awaiting_upright:
+            inp = replace(inp, status={**inp.status, "sonic_bend": "upright_required"})
+        return Tick(now, tuple(data.ui), seen, inp, life, sup, fields, panel_notes, motion, body_q,
+                    self._planner_mode)
 
 
 def encode_planner(fields: dict) -> dict:
@@ -176,8 +203,17 @@ def tick_record(tick: Tick, i: int, obs: SonicObservation, node_events: tuple) -
                       "events": [e.value for e in tick.input.events], "status": dict(tick.input.status)},
             "state": tick.sup.state.value, "phase": tick.life.phase.value, "sonic": tick.life.sonic,
             "planner": encode_planner(tick.planner),
+            "planner_mode": tick.planner_mode,
             "commands": [{"start": c.start, "stop": c.stop} for c in tick.life.commands],
-            "notes": list(tick.notes)}
+            "notes": list(tick.notes),
+            # The entire future window repeats every tick. Hash its exact wire
+            # bytes for replay instead of logging >2 GB/hour of redundant frames.
+            "motion": None if tick.motion is None else {
+                "sha256": hashlib.sha256(protocol.pose(**tick.motion)).hexdigest(),
+                "first_frame": int(tick.motion["frame_index"][0]),
+                "last_frame": int(tick.motion["frame_index"][-1])},
+            "reference_body_q": None if tick.reference_body_q is None else
+                np.asarray(tick.reference_body_q, dtype="<f8").tobytes()}
 
 
 # ---------------------------------------------------------------------------------------------------- I/O
@@ -226,6 +262,16 @@ class SonicLink:
 
     def send(self, msg: bytes):
         self.pub.send(msg)
+
+    def send_tick(self, tick: Tick):
+        """Refresh all inputs before selecting the binary's mode. Never send torque."""
+        self.send(protocol.planner(**tick.planner))
+        if tick.motion is not None:
+            self.send(protocol.pose(**tick.motion))
+        # Repeating the desired mode makes a missed PUB packet recoverable.
+        self.send(protocol.command(planner=tick.planner_mode))
+        for c in tick.life.commands:
+            self.send(protocol.command(start=c.start, stop=c.stop, planner=tick.planner_mode))
 
     def close(self):
         self.pub.close()
@@ -363,7 +409,10 @@ def run_meta(source: InputSource, cfg: dict, config_path: Path) -> dict:
     from xr_camera_teleop.sonic import assets
 
     meta = {"writer": "fullbody/node.py", "source": source.describe(), "config": cfg,
-            "config_sha256": hashlib.sha256(Path(config_path).read_bytes()).hexdigest()}
+            "config_sha256": hashlib.sha256(Path(config_path).read_bytes()).hexdigest(),
+            "sonic_bend": {"reference": REFERENCE.name,
+                           "reference_sha256": hashlib.sha256(REFERENCE.read_bytes()).hexdigest(),
+                           "max_amplitude": .75, "transport": "pose-v1", "wrist_translation_limit_m": .015}}
     try:
         manifest = assets.for_deploy(cfg["sonic_deploy"])
         m = assets.load(manifest)
@@ -408,10 +457,13 @@ def run(source: InputSource, cfg: dict, run_dir: Optional[Path], config_path: Pa
     late_max = 0.0
     last_panel, panel_ticks, recent_notes = time.time(), 0, []
     next_t = time.perf_counter()
+    body_q = None
     try:
         while True:
             now = time.time()
             obs, robot = link.poll()
+            if robot is not None:
+                body_q = robot[1].body_q
             frame = None
             if xr is not None:
                 _, err = xr.poll()
@@ -442,10 +494,8 @@ def run(source: InputSource, cfg: dict, run_dir: Optional[Path], config_path: Pa
                     node_events = (Event.DISENGAGE,)
                 release_until = now + float(node_cfg["release_s"])
 
-            tick = core.step(now, data, obs, node_events)
-            link.send(protocol.planner(**tick.planner))
-            for c in tick.life.commands:
-                link.send(protocol.command(start=c.start, stop=c.stop, planner=True))
+            tick = core.step(now, data, obs, node_events, body_q=body_q)
+            link.send_tick(tick)
             if writer:
                 writer.write("tick", now, **tick_record(tick, i, obs, node_events))
             for note in tick.notes:
@@ -469,7 +519,7 @@ def run(source: InputSource, cfg: dict, run_dir: Optional[Path], config_path: Pa
 
             if shutdown_at is not None:
                 stopping = core.lifecycle.phase is Phase.STOPPING
-                if signals["n"] > 1 or (not stopping and now >= release_until):
+                if signals["n"] > 1 or (not stopping and now >= release_until and not core.bend.streaming):
                     break
 
             next_t += period

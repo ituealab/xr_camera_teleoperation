@@ -58,11 +58,13 @@ launch() {
   tmux_new_session -d -s "$PREFIX-$name" -c "$REPO" -x 200 -y 50 "bash -c $(printf '%q' "set -o pipefail; $cmd")"
 }
 stop_one() {
-  local name=$1 pid
+  local name=$1 pid timeout_s=10
+  # A deep SONIC bend needs up to 12 s to recover before node exit.
+  [[ "$name" == node ]] && timeout_s=20
   running "$name" || return 0
   pid=$(tmux display-message -p -t "=$PREFIX-$name:" '#{pane_pid}')
   pkill -INT -P "$pid" 2>/dev/null || true
-  for ((i=0; i<10; i++)); do running "$name" || return 0; sleep 1; done
+  for ((i=0; i<timeout_s; i++)); do running "$name" || return 0; sleep 1; done
   tmux kill-session -t "=$PREFIX-$name"
 }
 wait_log() {   # wait_log name pattern seconds
@@ -158,7 +160,7 @@ start_stack() {
         "$QUEST_HEALTH" >&2
     else
       local cam=()
-      ((cameras)) && cam=(--camera tcp://127.0.0.1:5605 --view ego)
+      ((cameras)) && cam=(--camera tcp://127.0.0.1:5605 --view immersive)
       launch quest "$QUEST_PY" -u -m xr_camera_teleop.operator.quest.server "${cam[@]}"
       wait_log quest 'Quest browser' 60
     fi
@@ -189,7 +191,7 @@ case "${1:-}" in
   1. Quest: open $QUEST_URL and press Enter VR. You see the robot's camera.
   2. Press a thumbstick for the panel: Başlat, then stand straight and look ahead and press Kalibre et ve devral
      (or hold A for 1 s). Walk with the stick; put the controllers down to use your hands.
-  3. End: DURDUR on the panel (or both grips + trigger). Shut everything down: $0 stop
+  3. End: DURDUR on the panel (or A+B+X+Y held 0.5 s). Shut everything down: $0 stop
 
 EOF
     ;;

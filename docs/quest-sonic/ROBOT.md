@@ -41,11 +41,13 @@ Güncelleme: `cd ~/repos/xr_camera_teleoperation && git pull`. Robotta yerel de�
    - **Bu terminalde `o` = acil durdurma.**
 4. **Terminal 2:** `quest`. Kamera, Quest sunucusu ve node açılır, sonunda adres yazılır.
 5. Quest: yer imini aç, Enter VR, panelden **Başlat**. Dik dur, ileri bak, **A'yı 1 sn tut** (kalibre et ve devral).
-   - **DURDUR** (panel) ya da iki grip + tetik robotu o anki haliyle dondurur (duraklatma). SONIC çalışmaya devam eder.
+   - **DURDUR** (panel) ya da A+B+X+Y'yi 0.5 s tutmak robotu o anki haliyle dondurur (duraklatma). SONIC çalışmaya devam eder.
      Devam etmek için panelde **Devam** ya da A'ya kısa bas.
    - Robot kafayla dönmez (Hareket sayfasında **Yön kilidi** açık; sağ stick döndürür). Kapatınca kafayla döner;
-     B/Y de aç/kapa yapar.
-   - Tetik o eli kapatır. Parmak retarget'i robotta kapalı (`--no-finger-retarget`): elle kullanımda parmaklar açık durur.
+     Aynı kontrolcüde A+B veya X+Y de aç/kapa yapar.
+   - Tetik o eli kapatır; yan grip başparmak–işaret pinch'i, B/Y başparmak–orta pinch'i yapar. Tetik + pinch diğer
+     parmağı kapalı tutar; iki pinch'te B/Y önceliklidir. Bırakınca açılır. [Kavramalar](DEX3_GRASPS.md).
+     Parmak retarget'i robotta kapalı (`--no-finger-retarget`): elle kullanımda parmaklar açık durur; kontrolcü kavramaları çalışır.
 6. Bitiş:
    - paneldeki **DURDUR** (robot donar)
    - `quest stop`
