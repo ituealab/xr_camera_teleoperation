@@ -180,6 +180,27 @@ def test_deep_vertical_squat_does_not_force_a_forward_bend_or_kneel():
     assert out[-1].floor_bend == 0.
 
 
+def test_deep_downward_reach_with_little_neck_translation_requests_bend():
+    # Live reach: 36 cm neck drop, 13 deg translation-derived lean, 41 deg downward gaze.
+    poses = [Pose()] * 50 + [Pose(drop=.342, lean_pitch=D(13), head_pitch=D(41))] * 300
+    out = run(calibrated(), poses)
+    assert out[-1].pitch == pytest.approx(D(13))
+    assert out[-1].neck_drop == pytest.approx(.36, abs=.002)
+    assert out[-1].head_pitch == pytest.approx(D(41))
+    assert out[-1].crouch is Crouch.BEND and out[-1].floor_bend > .5
+
+
+def test_downward_gaze_needs_deep_drop_hold_and_idle_to_request_bend():
+    for poses, deflected in (
+        ([Pose(head_pitch=D(60))] * 200, False),  # standing nod
+        ([Pose(drop=.20, head_pitch=D(60))] * 200, False),  # shallow squat + nod
+        ([Pose(drop=.36, head_pitch=D(41))] * 200, True),  # walking
+        ([Pose()] * 50 + [Pose(drop=.36, head_pitch=D(41))] * 15, False),  # brief deep dip
+    ):
+        out = run(calibrated(), poses, deflected=deflected)
+        assert all(o.floor_bend == 0. for o in out)
+
+
 def test_floor_bend_walk_disabled_and_both_waist_clamps_use_actual_g1_limit():
     out = run(calibrated(), crouch_poses(0.35, 8.0, D(60)), deflected=True)
     assert all(o.floor_bend == 0. for o in out)

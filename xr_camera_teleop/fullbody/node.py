@@ -510,9 +510,16 @@ def run(source: InputSource, cfg: dict, run_dir: Optional[Path], config_path: Pa
 
             if now - last_status >= float(node_cfg["status_period_s"]):
                 last_status = now
+                posture_status = tick.input.status
                 print(f"[node] {tick.sup.state.value:8s} lifecycle {tick.life.phase.value:8s} SONIC {tick.life.sonic}"
                       f"  live {tick.input.live} ready {tick.input.ready}  ticks {i} overruns {overruns}"
-                      f" (max late {1e3 * late_max:.1f} ms)", flush=True)
+                      f" (max late {1e3 * late_max:.1f} ms)"
+                      f"  posture {posture_status.get('crouch', '-')}"
+                      f" reach {posture_status.get('floor_bend', 0.)}"
+                      f" bend {core.bend.phase}/{core.bend.amount:.3f}"
+                      f" neck_drop_m {posture_status.get('neck_drop_m', '-')}"
+                      f" lean_deg {posture_status.get('lean_pitch_deg', '-')}"
+                      f" gaze_deg {posture_status.get('head_pitch_deg', '-')}", flush=True)
                 late_max = 0.0
                 if writer:
                     writer.flush()

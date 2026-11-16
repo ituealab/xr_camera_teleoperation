@@ -12,6 +12,57 @@ at the validated **75% amplitude**. `assets/sonic/floor_bend_v1.npz` is a 13 KB
 repository-managed reference, independent of ignored `data/` run artifacts.
 Runtime needs numpy, not MuJoCo, scipy, ONNX Runtime or a new robot-side controller.
 
+## Live reach detection and regression (2026-11-16)
+
+The morning runtime's `data/fullbody-runs/20261116-153453/` identified a source
+detection failure, before SONIC transport. Its metadata confirms the merged
+`4c2c489` code, `floor_bend_v1.npz`, the 0.75 amplitude cap, and the default Quest
+configuration. The running simulation uses DDS42. The node selected planner
+SQUAT and emitted zero streamed poses. During the first reach the measured neck
+dropped approximately **36 cm**, the headset looked down **41 degrees**, but
+forward neck displacement implied only **13 degrees** of lean. The old gate
+required **25 degrees** of translation-derived lean, so that real reach could
+never request streaming. The fixed-hip synthetic 60-degree bend tests missed it.
+
+The reach gate now accepts either translation-derived forward lean or downward
+head pitch above `floor_enter_pitch_deg` (default 25 degrees), together with an
+independent neck drop above `floor_enter_drop_m` (25 cm), idle legs for
+`stick_idle_s` (0.5 s), enabled crouching, and `floor_hold_s` (0.4 s) of sustained
+reach. The torso lean estimate still uses the neck pivot; nodding does not bend
+the standing robot. Upright vertical squats retain the planner. A deep squat
+while looking down meets the reach gesture: head tracking alone cannot determine
+the operator's hip angle. Once bending, the existing rise threshold, source and
+stream rate limits, pause/head-loss recovery, and 75% reference cap still apply.
+
+`tests/fixtures/quest_deep_downward_reach.npz` retains 2,623 actual head records
+as observed at node ticks 21928–24550, including the calibration window and first
+reach (about 52.4 seconds). It stores float32 head matrices, original head sample
+sequence numbers and ages, and relative node times; it omits hands, controllers
+and panel content. The regression feeds those head samples at the recorded tick
+times through the real QuestSource, NodeCore and SONIC encoder, with idle
+controllers, a calibration action and fresh stand-in SONIC telemetry. It checks
+ACTIVE streaming despite inferred lean below 25 degrees, positive bend
+amplitude, `planner=false`, a 51-by-29 joint reference, and absence of VR targets.
+The fixed replay emits 303 streamed ticks, entering at relative time 46.4 s with
+35.83 cm neck drop, 40.9-degree gaze and 13.0-degree inferred lean. Inferred lean
+remains at or below 19.1 degrees during BEND; peak stream amplitude is 0.195
+during this short reach and return.
+This proves recorded-input detection and wire activation, **not physical policy
+tracking or new clearance measurements**.
+
+Source status and run logs now include `neck_drop_m` and `head_pitch_deg`, alongside
+`lean_pitch_deg`, `floor_bend`, `sonic_bend` and `sonic_bend_amplitude`. The periodic
+console line also reports the posture, request, stream phase/amplitude and reach
+measurements, so source rejection can be distinguished from a transport problem.
+
+Deployment needs a node restart to load Python changes and a fresh upright Quest
+calibration. The parent coordinates that restart with the finger and Quest UI
+changes; this investigation leaves all runtime processes running. After restart,
+verify a live downward reach produces a `planner -> entering -> bending` note,
+`planner_mode=false` and non-null `motion` in the new run, then inspect actual
+robot motion/telemetry and upright recovery. The physical acceptance measurements
+below remain evidence for the existing reference, not a post-fix live test.
+
 ## Transport and transitions
 
 The node refreshes `command {planner:false}` and `pose` on its existing publisher.

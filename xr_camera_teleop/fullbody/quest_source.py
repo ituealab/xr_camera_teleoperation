@@ -319,6 +319,8 @@ class QuestSource:
             base = loco.base
         self._post = post
         self._out = {"crouch": post.crouch.value, "floor_bend": round(post.floor_bend, 4), "body_turning": h.turning,
+                     "neck_drop_m": round(post.neck_drop, 4),
+                     "head_pitch_deg": round(float(np.degrees(post.head_pitch)), 1),
                      "stepping": steps.walking, "steps": self.stepping.steps, "op_walking": steps.moving,
                      "lean_pitch_deg": round(float(np.degrees(post.pitch)), 1),
                      "lean_roll_deg": round(float(np.degrees(post.roll)), 1)}

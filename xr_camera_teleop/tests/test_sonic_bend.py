@@ -1,5 +1,7 @@
 """Stream protocol, validated reference bounds, handover and pause recovery."""
 import json
+from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -161,6 +163,49 @@ def test_actual_quest_bend_recording_replays_reference_and_wire(tmp_path):
     writer.close()
     assert motion_ticks > 300
     assert fullbody_replay.replay(tmp_path)["passed"]
+
+
+def test_recorded_live_downward_reach_activates_sonic_stream():
+    """Real 2026-11-16 headset matrices, not the fixed-hip synthetic bend that hid this bug.
+
+    The fixture keeps the calibration window and the following first reach. Only head poses/timing are retained;
+    controllers are idle and finger retargeting is disabled, so this checks body detection through SONIC wire output.
+    It does not run the executable or establish physical tracking/clearance.
+    """
+    from xr_camera_teleop.fullbody.node import make_source
+    from xr_camera_teleop.fullbody.settings import UiAction, UiKind
+    from xr_camera_teleop.fullbody.xr_frame import from_dict, to_dict
+    from xr_camera_teleop.tools.xr_synth import FrameBuilder, Pose, controller_pads
+
+    cfg = load_config()["fullbody"]
+    cfg["quest"]["hands"]["retarget"] = False
+    core = NodeCore(make_source({"kind": "quest"}, cfg), cfg)
+    frames = FrameBuilder()
+    ticks = []
+    with np.load(Path(__file__).parent / "fixtures" / "quest_deep_downward_reach.npz") as recorded:
+        for i, (t, head, age, seq) in enumerate(zip(recorded["t"], recorded["head"], recorded["head_age"],
+                                                   recorded["head_seq"])):
+            now = 1000. + float(t)
+            frame = frames.frame(now, Pose(pads=controller_pads()))
+            frame = replace(frame, head=replace(frame.head, T=head.astype(float),
+                            stamp=replace(frame.head.stamp, t=now - float(age), seq=int(seq))))
+            frame = from_dict(to_dict(frame))
+            ui = (UiAction(UiKind.CALIBRATE, seq=1),) if i == 50 else ()
+            ticks.append(core.step(now, OperatorData(frame=frame, ui=ui), SonicObservation(now, now),
+                                   body_q=core.bend.reference.joints[0]))
+    bends = [t for t in ticks if t.motion is not None and t.input.status["crouch"] == "bend"]
+    assert bends and all(t.sup.state is State.ACTIVE for t in bends)
+    assert all(t.input.status["lean_pitch_deg"] < 25. for t in bends)
+    assert any(t.input.status["neck_drop_m"] > .35 and t.input.status["head_pitch_deg"] > 35. for t in bends)
+    assert max(t.input.status["sonic_bend_amplitude"] for t in bends) > .02
+    sent = []
+    link = object.__new__(SonicLink)
+    link.send = sent.append
+    link.send_tick(bends[-1])
+    assert protocol.unpack(sent[-1], "command")["planner"][0] == 0
+    pose = protocol.unpack(next(msg for msg in sent if msg.startswith(b"pose")), "pose")
+    assert pose["joint_pos"].size == 51 * 29 and "vr_position" not in pose
+    assert bends[-1].input.status["floor_bend"] > 0.
 
 
 def test_stop_preempts_stream_and_sends_binary_stop():
