@@ -180,8 +180,7 @@ class NodeCore:
             panel_notes += (f"SONIC bend: {bend_phase} -> {self.bend.phase}",)
         if motion is not None:
             inp = replace(inp, status={**inp.status, "sonic_bend": self.bend.phase,
-                                       "sonic_bend_amplitude": round(self.bend.amount, 4),
-                                       "sonic_bend_wrist_limit_m": .22})
+                                       "sonic_bend_amplitude": round(self.bend.amount, 4)})
         elif self.bend.restoring_arms:
             inp = replace(inp, status={**inp.status, "sonic_bend": "restoring_arms"})
         elif self.bend.awaiting_upright:

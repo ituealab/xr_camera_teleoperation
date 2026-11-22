@@ -739,7 +739,7 @@ class Panel:
         if st.state in ("standby", "paused") and not st.ready:
             segs.append(("Waiting for tracking", "warn"))
         if st.operator.get("sonic_bend") == "recovering":
-            segs.append(("Returning upright · arm movement limited", "dim"))
+            segs.append(("Returning upright", "dim"))
         elif st.operator.get("sonic_bend") == "restoring_arms":
             segs.append(("Restoring arm tracking", "dim"))
         elif st.operator.get("sonic_bend") == "upright_required":

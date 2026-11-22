@@ -628,7 +628,7 @@ def test_complete_controller_map_is_visible_on_controls_page_and_fits_in_the_pan
 def test_recovery_feedback_explains_arm_tracking_without_calibration_alarm():
     r = Rig(status('active', operator={'sonic_bend':'recovering'}))
     r.step()
-    assert ('Returning upright · arm movement limited','dim') in r.panel.strip().segments
+    assert ('Returning upright','dim') in r.panel.strip().segments
     r.st = status('active', operator={'sonic_bend':'upright_required'})
     r.step()
     assert ('Body held upright · arm tracking active','warn') in r.panel.strip().segments

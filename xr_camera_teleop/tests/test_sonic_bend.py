@@ -248,18 +248,19 @@ def test_arms_keep_responding_through_standing_recovery_and_planner_return():
     from xr_camera_teleop.fullbody.types import UpperBody
     from xr_camera_teleop.fullbody.frames import pose
     bend = BendStream()
-    neutral = replace(command(), upper=UpperBody(pose(), pose(), pose()))
+    torso = pose(p=[-0.004, 0.0, 0.054])
+    neutral = replace(command(), upper=UpperBody(torso, pose(p=[0.22, 0.20, 0.12]), pose(p=[0.22, -0.20, 0.12])))
     for t in np.arange(0., 12., .02):
         bend.step(t, 1., True, True, neutral)
     late_offsets = []
     for t in np.arange(12., 24., .02):
-        shifted = replace(neutral, upper=UpperBody(pose(), pose(p=[0., .07, .03]), pose(p=[0., -.05, .04])))
+        shifted = replace(neutral, upper=UpperBody(torso, pose(p=[0.26, 0.25, 0.18]), pose(p=[0.20, -0.24, 0.16])))
         fields = bend.step(t, 0., True, True, shifted)
         if bend.streaming and bend.amount < .001:
             late_offsets.append(bend._offset.copy())
         if fields is None:
             break
-    assert late_offsets and np.linalg.norm(late_offsets[-1][15:]) > .005
+    assert late_offsets and np.linalg.norm(late_offsets[-1][15:]) > .05
     assert not bend.streaming and not bend.awaiting_upright
     fields = bend.planner_fields({'vr_position': list(range(9)), 'mode': 0,
                                  'movement': [0.,0.,0.], 'facing': [1.,0.,0.]})
@@ -268,3 +269,53 @@ def test_arms_keep_responding_through_standing_recovery_and_planner_return():
     fields = bend.planner_fields({'vr_position':list(range(9)), 'mode':0,
                                  'movement':[0.,0.,0.], 'facing':[1.,0.,0.]})
     assert fields['vr_position'] == list(range(9))
+
+
+def test_crouch_bend_keeps_wrists_ego_centric_in_robot_torso_frame():
+    """Operator crouches to bend the robot forward, then moves and rotates wrists:
+    the robot wrists must match the same torso-frame (head-relative) pose, never frozen."""
+    from xr_camera_teleop.fullbody.frames import inv_pose, rotation_exp, rotation_log
+    from xr_camera_teleop.fullbody.node import make_source
+    from xr_camera_teleop.fullbody.settings import UiAction, UiKind
+    from xr_camera_teleop.fullbody.xr_frame import from_dict, to_dict
+    from xr_camera_teleop.tools.xr_synth import FrameBuilder, Pose, controller_pads
+
+    cfg = load_config()["fullbody"]
+    cfg["quest"]["hands"]["retarget"] = False
+    core = NodeCore(make_source({"kind": "quest"}, cfg), cfg)
+    frames = FrameBuilder()
+    # 1. Calibrate standing
+    for i in range(60):
+        now = 1000. + i * .02
+        f = from_dict(to_dict(frames.frame(now, Pose(pads=controller_pads()))))
+        ui = (UiAction(UiKind.CALIBRATE, seq=1),) if i == 40 else ()
+        core.step(now, OperatorData(frame=f, ui=ui), SonicObservation(now, now), body_q=core.bend.reference.joints[0])
+    # 2. Crouch vertically to bend robot deeply, then reach + rotate left wrist ~55 deg
+    for i in range(60, 520):
+        now = 1000. + i * .02
+        drop = min(.60, (i - 60) * .004)
+        f = frames.frame(now, Pose(drop=drop, pads=controller_pads()))
+        if i >= 360:
+            s = min(1., (i - 360) / 50.)
+            ctrls = dict(f.controllers)
+            Tl = ctrls["left"].T.copy()
+            Tl[:3, 3] += [0.15 * s, 0.08 * s, 0.08 * s]
+            Tl[:3, :3] = Tl[:3, :3] @ rotation_exp([0.95 * s, -0.4 * s, 0.3 * s])
+            ctrls["left"] = replace(ctrls["left"], T=Tl)
+            f = replace(f, controllers=ctrls)
+        f = from_dict(to_dict(f))
+        tick = core.step(now, OperatorData(frame=f), SonicObservation(now, now), body_q=core.bend.reference.joints[0])
+
+    assert core.bend.phase == "bending" and core.bend.amount > .55
+    ak = core.bend.arm_kinematics
+    ref, _ = core.bend.reference.sample(core.bend.amount)
+    q_cmd = ref.copy()
+    q_cmd[15:] = core.bend._arm_q
+    T_torso_ref = ak.fk(q_cmd, "torso_link")
+    T_lw_in_robot_torso = inv_pose(T_torso_ref) @ ak.fk(q_cmd, "left_wrist_yaw_link")
+    T_lw_desired_in_torso = inv_pose(tick.sup.cmd.upper.torso) @ tick.sup.cmd.upper.left
+    pos_err = np.linalg.norm(T_lw_in_robot_torso[:3, 3] - T_lw_desired_in_torso[:3, 3])
+    rot_err = np.linalg.norm(rotation_log(T_lw_in_robot_torso[:3, :3] @ T_lw_desired_in_torso[:3, :3].T))
+    assert pos_err < .025, f"bent left wrist pos_err={pos_err:.4f} m"
+    assert rot_err < .12, f"bent left wrist rot_err={rot_err:.4f} rad"
+

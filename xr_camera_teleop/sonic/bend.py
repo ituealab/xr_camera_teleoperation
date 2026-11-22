@@ -16,13 +16,16 @@ from xr_camera_teleop.paths import ASSETS
 from xr_camera_teleop.sonic.adapter import vr_point, quat_wxyz, VR_POINT_OFFSETS
 from xr_camera_teleop.sonic.telemetry import G1_BODY_JOINTS
 from xr_camera_teleop.sonic.arm_kinematics import ArmKinematics, quat_to_R
-from xr_camera_teleop.fullbody.frames import inv_pose, rotation_log, rotation_exp, pose, interpolate_pose
+from xr_camera_teleop.fullbody.frames import inv_pose, pose, interpolate_pose, rot_z, yaw_of
 
 # IsaacLab joint order expressed in MuJoCo body-motor indices. Stream v1 uses
 # IsaacLab; DDS/debug and our repository-managed reference use MuJoCo order.
 ISAAC_FROM_MUJOCO = np.array([0, 6, 12, 1, 7, 13, 2, 8, 14, 3, 9, 15, 22, 4, 10,
                              16, 23, 5, 11, 17, 24, 18, 25, 19, 26, 20, 27, 21, 28])
 REFERENCE = ASSETS / "sonic" / "floor_bend_v1.npz"
+# Per-arm slew limits (rad/s): smooth shoulder/elbow for balance, snappy wrists for manipulation.
+ARM_SLEW_RAD_S = np.array([2.5, 2.5, 2.5, 2.5, 4.0, 4.0, 4.0] * 2)
+PAUSED_ARM_SLEW_RAD_S = 0.8
 
 
 class BendReference:
@@ -65,7 +68,7 @@ class BendStream:
         self._last = self._started = self._settled = None
         self._frame = 0
         self._entry = None
-        self._anchor = None
+        self._arm_q = None
         self._offset = np.zeros(29)
         self.planner_heading_origin = 0.
         self._recover = False
@@ -94,6 +97,8 @@ class BendStream:
             self.phase = "planner"
             self.amount = self.velocity = self.planner_heading_origin = 0.
             self._recover = False
+            self._arm_q = None
+            self._offset[:] = 0.
             self._vr_rearm_until = -np.inf
             self._vr_blend_start = None
             return None
@@ -115,8 +120,10 @@ class BendStream:
             self.phase, self._started, self._frame = "entering", now, 0
             stand, _ = self.reference.sample(0.)
             self._entry = stand if body_q is None else np.asarray(body_q, dtype=float).copy()
-            self._anchor = None if cmd.upper is None else [inv_pose(cmd.upper.torso) @ T for T in (cmd.upper.left, cmd.upper.right)]
+            self._arm_q = self._entry[15:].copy() if cmd.upper is not None else None
             self._offset[:] = 0.
+            if self._arm_q is not None:
+                self._offset[15:] = self._arm_q - stand[15:]
             self._settled = None
 
         holding = active and head_hold and not self._recover
@@ -147,7 +154,13 @@ class BendStream:
             if now - self._settled >= 2.:
                 self.phase = "planner"
                 self._vr_rearm_until = now + .5
-                q = self.reference.sample(0.)[0]+self._offset if body_q is None else body_q
+                if body_q is not None:
+                    q = body_q
+                elif self._arm_q is not None:
+                    q = self.reference.sample(0.)[0].copy()
+                    q[15:] = self._arm_q
+                else:
+                    q = self.reference.sample(0.)[0] + self._offset
                 self._vr_blend_start = []
                 for name,link in (("left","left_wrist_yaw_link"),("right","right_wrist_yaw_link"),("torso","torso_link")):
                     T=self.arm_kinematics.fk(q,link)
@@ -166,39 +179,80 @@ class BendStream:
         amounts = np.clip(self.amount + self.velocity * future,
                           min(self.amount, goal), max(self.amount, goal))
         joints, quats = self.reference.sample(amounts)
-        if elapsed < 1.5:
-            blend = .5 - .5 * np.cos(np.pi * np.clip((elapsed + future) / 1.5, 0., 1.))
-            joints = self._entry + blend[:, None] * (joints - self._entry)
-        target = np.zeros(29)
-        if active and self._anchor is not None and cmd.upper is not None:
-            ref, root_quat = self.reference.sample(self.amount)
-            torso_R = self.arm_kinematics.fk(ref, 'torso_link')[:3,:3]
-            goals=[]
-            for side, T, anchor in zip(('left','right'), (cmd.upper.left, cmd.upper.right), self._anchor):
-                local = inv_pose(cmd.upper.torso) @ T
-                delta = local[:3,3]-anchor[:3,3]
-                delta *= min(1., .22/max(np.linalg.norm(delta),1e-12))
-                angle = rotation_log(local[:3,:3] @ anchor[:3,:3].T)
-                angle *= min(1., 1.0/max(np.linalg.norm(angle),1e-12))
-                goal = self.arm_kinematics.fk(ref, side+'_wrist_yaw_link')
-                goal[:3,3] += torso_R @ delta
-                goal[:3,:3] = torso_R @ rotation_exp(angle) @ torso_R.T @ goal[:3,:3]
-                goals.append(goal)
-            solved = self.arm_kinematics.solve(ref, ref+self._offset, goals, quat_to_R(root_quat))
-            solved = np.clip(solved, self.reference.limits[:,0]+.01, self.reference.limits[:,1]-.01)
-            # Near standing, keep a smaller nonzero arm workspace until VR resumes.
-            # Large reference arm offsets during knee extension provoke balancing steps.
-            recovery_workspace = .25 + .75 * min(1., self.amount / .35)
-            target[15:] = (solved-ref)[15:] * min(1., max(0.,elapsed-1.5)/2.) * recovery_workspace
-        self._offset += np.clip(target - self._offset, -.15 * dt, .15 * dt)
-        # Project the result back toward the tested reference if FK violates a guard.
         ref, root_quat = self.reference.sample(self.amount)
         root_R = quat_to_R(root_quat)
-        for _ in range(8):
-            if self.arm_kinematics.safe(ref+self._offset, ref, root_R):
-                break
-            self._offset *= .5
-        joints += self._offset
+        if cmd.upper is not None and self._arm_q is None:
+            self._arm_q = ref[15:].copy()
+        if elapsed < 1.5:
+            blend = .5 - .5 * np.cos(np.pi * np.clip((elapsed + future) / 1.5, 0., 1.))
+            if self._arm_q is not None:
+                joints[:, :15] = self._entry[:15] + blend[:, None] * (joints[:, :15] - self._entry[:15])
+            else:
+                joints = self._entry + blend[:, None] * (joints - self._entry)
+
+        if self._arm_q is not None:
+            prev_arm = self._arm_q.copy()
+            lim_lo, lim_hi = self.reference.limits[15:, 0] + .01, self.reference.limits[15:, 1] - .01
+            if active and cmd.upper is not None:
+                # Map the operator's robot-torso-frame wrist poses directly into the bent
+                # robot's torso_link frame (same ego-centric view relative to the robot's head).
+                T_torso_ref = self.arm_kinematics.fk(ref, "torso_link")
+                T_upper_torso = np.asarray(cmd.upper.torso, dtype=float)
+                # Strip waist_yaw because arms.py places wrists in torso_lean (no waist_yaw).
+                T_torso_lean = pose(rot_z(-yaw_of(T_upper_torso)) @ T_upper_torso[:3, :3], T_upper_torso[:3, 3])
+                inv_torso_lean = inv_pose(T_torso_lean)
+                goals = [T_torso_ref @ (inv_torso_lean @ np.asarray(T, dtype=float))
+                         for T in (cmd.upper.left, cmd.upper.right)]
+                seed = ref.copy()
+                seed[15:] = np.clip(prev_arm, lim_lo, lim_hi)
+                solved = self.arm_kinematics.solve(ref, seed, goals, root_R)
+                target_arm = np.clip(solved[15:], lim_lo, lim_hi)
+                step_lim = ARM_SLEW_RAD_S * dt
+            else:
+                target_arm = ref[15:].copy()
+                step_lim = PAUSED_ARM_SLEW_RAD_S * dt
+            cand = np.clip(prev_arm + np.clip(target_arm - prev_arm, -step_lim, step_lim), lim_lo, lim_hi)
+            # Guard each arm independently against floor/torso clearance before checking wrist separation.
+            for side, sl in (("left", slice(0, 7)), ("right", slice(7, 14))):
+                test = ref.copy()
+                test[15 + sl.start:15 + sl.stop] = cand[sl]
+                if not self.arm_kinematics.safe_arm(test, ref, root_R, side):
+                    chosen = ref[15 + sl.start:15 + sl.stop].copy()
+                    for alpha in (.5, .25, 0.):
+                        trial = prev_arm[sl] + alpha * (cand[sl] - prev_arm[sl])
+                        test = ref.copy(); test[15 + sl.start:15 + sl.stop] = trial
+                        if self.arm_kinematics.safe_arm(test, ref, root_R, side):
+                            chosen = trial
+                            break
+                    else:
+                        for alpha in (.75, .5, .25, 0.):
+                            trial = ref[15 + sl.start:15 + sl.stop] + alpha * (prev_arm[sl] - ref[15 + sl.start:15 + sl.stop])
+                            test = ref.copy(); test[15 + sl.start:15 + sl.stop] = trial
+                            if self.arm_kinematics.safe_arm(test, ref, root_R, side):
+                                chosen = trial
+                                break
+                    cand[sl] = chosen
+            test = ref.copy(); test[15:] = cand
+            if not self.arm_kinematics.safe(test, ref, root_R):
+                for alpha in (.5, .25, 0.):
+                    trial = prev_arm + alpha * (cand - prev_arm)
+                    test = ref.copy(); test[15:] = trial
+                    if self.arm_kinematics.safe(test, ref, root_R):
+                        cand = trial
+                        break
+                else:
+                    for alpha in (.75, .5, .25, 0.):
+                        trial = ref[15:] + alpha * (prev_arm - ref[15:])
+                        test = ref.copy(); test[15:] = trial
+                        if self.arm_kinematics.safe(test, ref, root_R):
+                            cand = trial
+                            break
+            self._arm_q = cand
+            self._offset[:] = 0.
+            self._offset[15:] = self._arm_q - ref[15:]
+            # Arm joints are children of torso_link, so holding arm_q across the horizon keeps
+            # the wrist pose constant in the robot's head/torso frame with zero conflict velocity.
+            joints[:, 15:] = self._arm_q
         joints = np.clip(joints, self.reference.limits[:, 0] + .001, self.reference.limits[:, 1] - .001)
         velocity = np.gradient(joints, .02, axis=0)
         index = np.arange(self._frame, self._frame + 51, dtype=np.int64)

@@ -20,6 +20,7 @@ class ArmKinematics:
         self.parents = {}
         self._rotations = {}
         self._axis_matrices = {}
+        self.limits = np.tile([-np.pi, np.pi], (len(G1_BODY_JOINTS), 1))
         for j in root.findall('joint'):
             origin = j.find('origin')
             xyz = np.fromstring(origin.get('xyz', '0 0 0'), sep=' ') if origin is not None else np.zeros(3)
@@ -32,6 +33,9 @@ class ArmKinematics:
                 x,y,z=axis
                 K=np.array([[0.,-z,y],[z,0.,-x],[-y,x,0.]])
                 self._axis_matrices[index]=(K,K@K)
+                lim = j.find('limit')
+                if lim is not None and lim.get('lower') is not None and lim.get('upper') is not None:
+                    self.limits[index] = [float(lim.get('lower')), float(lim.get('upper'))]
             self.parents[j.find('child').get('link')] = (j.find('parent').get('link'), rpy_pose(xyz,rpy), index, axis)
         self.chains = {}
         for link in ('torso_link', 'left_wrist_yaw_link', 'right_wrist_yaw_link',
@@ -63,27 +67,39 @@ class ArmKinematics:
         J=np.vstack((np.cross(axes,T[:3,3]-origins).T, axes.T))
         return T,J,np.array(indices)
 
+    def _floor_z(self, reference, root_R):
+        return min((root_R @ self.fk(reference, s+'_ankle_roll_link')[:3,3])[2] for s in ('left','right'))-.035
+
+    def safe_arm(self, q, reference, root_R, side):
+        """Conservative floor and torso capsule guard for one arm."""
+        floor_z = self._floor_z(reference, root_R)
+        torso = self.fk(q, 'torso_link')
+        T = self.fk(q, side+'_wrist_yaw_link')
+        for point in (T[:3,3], T[:3,3]+.18*T[:3,0]):
+            if (root_R@point)[2]-floor_z < .04:
+                return False
+        for link,radius in ((side+'_wrist_yaw_link',.13),(side+'_elbow_link',.11)):
+            point=T[:3,3] if link.endswith("wrist_yaw_link") else self.fk(q,link)[:3,3]
+            local=torso[:3,:3].T@(point-torso[:3,3])
+            nearest=np.array([0.,0.,np.clip(local[2],-.10,.25)])
+            if np.linalg.norm(local-nearest)<radius:
+                return False
+        return True
+
     def safe(self, q, reference, root_R):
         """Conservative floor/torso/hand separation guard on the resulting FK, not just targets."""
-        floor_z = min((root_R @ self.fk(reference, s+'_ankle_roll_link')[:3,3])[2] for s in ('left','right'))-.035
-        torso = self.fk(q,'torso_link')
-        wrists=[]
-        for side in ('left','right'):
-            T=self.fk(q,side+'_wrist_yaw_link'); wrists.append(T[:3,3])
-            for point in (T[:3,3], T[:3,3]+.18*T[:3,0]):
-                if (root_R@point)[2]-floor_z < .04:
-                    return False
-            for link,radius in ((side+'_wrist_yaw_link',.13),(side+'_elbow_link',.11)):
-                point=T[:3,3] if link.endswith("wrist_yaw_link") else self.fk(q,link)[:3,3]
-                local=torso[:3,:3].T@(point-torso[:3,3])
-                nearest=np.array([0.,0.,np.clip(local[2],-.10,.25)])
-                if np.linalg.norm(local-nearest)<radius:
-                    return False
+        for side in ('left', 'right'):
+            if not self.safe_arm(q, reference, root_R, side):
+                return False
+        wrists = [self.fk(q, side+'_wrist_yaw_link')[:3,3] for side in ('left','right')]
         return np.linalg.norm(wrists[0]-wrists[1]) >= .14
 
     def solve(self, reference, seed, goals, root_R):
         q=seed.copy()
-        floor_z = min((root_R @ self.fk(reference, s+'_ankle_roll_link')[:3,3])[2] for s in ('left','right'))-.035
+        floor_z = self._floor_z(reference, root_R)
+        rot_weight = .35
+        damping = .03**2 * np.eye(6)
+        eye7 = np.eye(7)
         for side, goal in zip(('left','right'), goals):
             goal=goal.copy()
             # Keep the wrist and a conservative fingertip proxy clear of the floor.
@@ -91,14 +107,20 @@ class ArmKinematics:
                 shortfall=.06-((root_R@point)[2]-floor_z)
                 if shortfall>0:
                     goal[:3,3]+=shortfall*root_R[2,:]
-            for _ in range(5):
+            lo = self.limits[15:22, 0] + .02 if side == 'left' else self.limits[22:29, 0] + .02
+            hi = self.limits[15:22, 1] - .02 if side == 'left' else self.limits[22:29, 1] - .02
+            for _ in range(12):
                 T,J,ids=self.fk(q,side+'_wrist_yaw_link',True)
-                err=np.r_[goal[:3,3]-T[:3,3], .15*rotation_log(goal[:3,:3]@T[:3,:3].T)]
-                J=J.copy();J[3:]*=.15
-                dq=J.T@np.linalg.solve(J@J.T+.035**2*np.eye(6),err)
-                q[ids]+=np.clip(dq,-.12,.12)
-                bounds=np.array([.15,.15,.15,.2,.35,.35,.35])
-                q[ids]=np.clip(q[ids],reference[ids]-bounds,reference[ids]+bounds)
-                delta=q[ids]-reference[ids]
-                q[ids]=reference[ids]+delta*min(1.,.4/max(np.linalg.norm(delta),1e-12))
+                pos_err = goal[:3,3]-T[:3,3]
+                rot_err = rotation_log(goal[:3,:3]@T[:3,:3].T)
+                if np.linalg.norm(pos_err) < 1e-3 and np.linalg.norm(rot_err) < 5e-3:
+                    break
+                err=np.r_[pos_err, rot_weight*rot_err]
+                Jw=J.copy(); Jw[3:]*=rot_weight
+                A = Jw@Jw.T + damping
+                J_pinv = Jw.T @ np.linalg.inv(A)
+                dq_task = J_pinv @ err
+                dq_null = .12 * ((eye7 - J_pinv @ Jw) @ (reference[ids] - q[ids]))
+                dq = dq_task + dq_null
+                q[ids] = np.clip(q[ids] + np.clip(dq, -.25, .25), lo, hi)
         return q

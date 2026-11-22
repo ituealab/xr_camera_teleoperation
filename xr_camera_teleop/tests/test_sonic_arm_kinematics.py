@@ -46,3 +46,27 @@ def test_reference_is_inside_guards_and_floor_collision_is_rejected():
         candidate=q.copy();candidate[15:]+=offsets
         bad.append(not k.safe(candidate,q,quat_to_R(r)))
     assert any(bad)
+
+
+def test_large_wrist_rotation_and_reach_track_accurately_when_bent():
+    """While deeply bent, wrists must track full 60+ deg rotations and 15+ cm torso-frame moves."""
+    k, ref = ArmKinematics(), BendReference()
+    q, quat = ref.sample(.70)
+    root_R = quat_to_R(quat)
+    torso = k.fk(q, 'torso_link')
+    orig_l = k.fk(q, 'left_wrist_yaw_link')
+    orig_r = k.fk(q, 'right_wrist_yaw_link')
+    # Rotate left wrist by ~65 deg across roll/pitch/yaw and translate 14 cm in torso frame.
+    goal_l = orig_l.copy()
+    goal_l[:3, 3] = orig_l[:3, 3] + torso[:3, :3] @ np.array([-0.08, 0.08, -0.06])
+    goal_l[:3, :3] = torso[:3, :3] @ rotation_exp(np.array([0.9, -0.5, 0.4])) @ torso[:3, :3].T @ orig_l[:3, :3]
+    out = q.copy()
+    for _ in range(3):
+        out = k.solve(q, out, [goal_l, orig_r], root_R)
+    actual_l = k.fk(out, 'left_wrist_yaw_link')
+    actual_r = k.fk(out, 'right_wrist_yaw_link')
+    assert np.linalg.norm(actual_l[:3, 3] - goal_l[:3, 3]) < .015
+    assert np.linalg.norm(rotation_log(actual_l[:3, :3] @ goal_l[:3, :3].T)) < .08
+    assert np.linalg.norm(actual_r[:3, 3] - orig_r[:3, 3]) < .005
+    assert k.safe(out, q, root_R)
+
