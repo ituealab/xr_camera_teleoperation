@@ -3,7 +3,7 @@
 #   sim    MuJoCo sim (upstream gear_sonic physics, our scene + real-time loop, viewer and robot cameras)
 #   sonic  prebuilt SONIC deploy binary (zmq_manager input on :5556, telemetry on :5557), relaunched whenever it
 #          exits (SONIC's `stop` ends the process); the sim's gantry lowers / re-hangs the robot with SONIC's control
-#   bridge sim/camera_bridge.py: the sim's robot camera (:5555) -> the Quest server's stereo input (:5605)
+#   bridge sim/camera_bridge.py: the sim's robot camera (:5558) -> the Quest server's stereo input (:5605)
 #   quest  Quest server (data/quest-env): headset at https://<MSI>/, xr_frame :5596, robot view, control panel
 #          (panel actions :5597, node status :5595; docs/quest-sonic/P5_ui.md)
 #   node   fullbody_node (data/xr-env), started with the arguments after `--`; its session ends when it exits

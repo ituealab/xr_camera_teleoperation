@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Sim robot camera -> the Quest server's stereo input (PLAN §3, §4): SUB cameras.port (:5555) -> PUB :5605.
+"""Sim robot camera -> the Quest server's stereo input (PLAN §3, §4): SUB cameras.port (:5558) -> PUB :5605.
 
     data/sonic-sim-venv/bin/python -m xr_camera_teleop.sim.camera_bridge
 

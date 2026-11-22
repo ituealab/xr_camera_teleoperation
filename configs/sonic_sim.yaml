@@ -35,7 +35,7 @@ viewer:
 cameras:
   names: [zed_left, zed_right] # MJCF cameras of the scene (configs/sim_courses.yaml robot_camera)
   fps: 30
-  port: 5555                   # PUB, upstream sim camera format: msgpack {timestamps, images: base64 JPEG}
+  port: 5558                   # PUB, upstream sim camera format: msgpack {timestamps, images: base64 JPEG} (5555 collides with Android emulator ADB)
   jpeg_quality: 80
 
 camera_bridge:                 # sim/camera_bridge.py: this stream -> the Quest server's stereo input (P5)
