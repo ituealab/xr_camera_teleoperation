@@ -17,7 +17,7 @@
 set -euo pipefail
 # An interactive robot shell sources the ROS Foxy / robot_runtime env (g1_ros_env/env.sh): its PYTHONPATH points at
 # python 3.8 packages (numpy among them) and breaks our conda envs. Our conda processes never use ROS python;
-# ee-relay explicitly sources RUNTIME_ENV inside its own tmux shell.
+# ee-relay and the /ee/status check source RUNTIME_ENV in a clean environment (ROS_CLEAN_ENV below).
 unset PYTHONPATH PYTHONHOME
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 LOG_DIR="$HOME/.local/state/xr_fullbody"
@@ -38,13 +38,27 @@ QUEST_NAMES=(camera quest node)
 EE_NAMES=(ee-relay node)
 ALL_NAMES=(camera quest ee-relay node)
 
+# A tmux server keeps the environment of the shell that started it (tmux show-environment -g): started from a ROS-sourced
+# shell it hands every new session PYTHONPATH (python 3.8 packages: breaks the conda envs' numpy) and
+# G1_ROS_ENV_SOURCED=1 (g1_ros_env/env.sh then skips itself, so runtime-env.sh no longer puts Foxy's rclpy on the path).
+# conda sessions therefore run without PYTHONPATH/PYTHONHOME; ROS sessions and checks start from an empty environment
+# and source RUNTIME_ENV themselves (set +u: ROS setup scripts read unset variables).
+ROS_CLEAN_ENV=(env -i "HOME=$HOME" "USER=${USER:-$(id -un)}" "LOGNAME=${LOGNAME:-$(id -un)}"
+               "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" "TERM=${TERM:-xterm}"
+               "LANG=${LANG:-C.UTF-8}")
+ros_cmd() {   # ros_cmd 'command...' -> argv running it in a clean bash that sourced RUNTIME_ENV
+  printf -v _ros_cmd 'set +u; source %q >/dev/null 2>&1 || { echo "cannot source %q" >&2; exit 1; }; %s' \
+    "$RUNTIME_ENV" "$RUNTIME_ENV" "$1"
+}
+
 running() { tmux has-session -t "=$PREFIX-$1" 2>/dev/null; }
 launch() {
   local name=$1; shift
   local cmd
   printf -v cmd '%q ' "$@"
   printf -v cmd '%s 2>&1 | tee -i %q' "$cmd" "$LOG_DIR/$name.log"
-  tmux new-session -d -s "$PREFIX-$name" -c "$REPO" -x 200 -y 50 "bash -c $(printf '%q' "set -o pipefail; $cmd")"
+  tmux new-session -d -s "$PREFIX-$name" -c "$REPO" -x 200 -y 50 \
+    "env -u PYTHONPATH -u PYTHONHOME bash -c $(printf '%q' "set -o pipefail; $cmd")"
 }
 stop_one() {
   local name=$1 pid timeout_s=10
@@ -95,10 +109,14 @@ while not o and time.time() - t0 < 1.5:
     rclpy.spin_once(n, timeout_sec=0.05)
 n.destroy_node()
 rclpy.shutdown()
-if o:
-    print("ENABLED" if o[0] else "DISABLED")'
-    st=$(timeout 3 bash -c "source $(printf '%q' "$RUNTIME_ENV") >/dev/null 2>&1 && python3 -c $(printf '%q' "$py_check")" 2>/dev/null || true)
-    if [[ "$st" == *ENABLED* ]]; then
+print(("ENABLED" if o[0] else "DISABLED") if o else "NO_STATUS")'
+    ros_cmd "exec python3 -c $(printf '%q' "$py_check")"
+    st=$(timeout 10 "${ROS_CLEAN_ENV[@]}" bash -c "$_ros_cmd" 2>/dev/null | tail -n 1 || true)
+    if [[ -z "$st" ]]; then
+      printf 'HATA (tek yazar kuralı): /ee/status okunamadı (ROS ortamı %s ile kurulamadı ya da rclpy yok).\n' "$RUNTIME_ENV" >&2
+      return 1
+    fi
+    if [[ "$st" == ENABLED ]]; then
       printf 'HATA (tek yazar kuralı): /ee/status enabled: true bildiriyor (SONIC ile iki lowcmd yazarı yasak).\n' >&2
       printf "Önce kapatın: ros2 service call /ee/set_enabled std_srvs/srv/SetBool '{data: false}'\n" >&2
       return 1
@@ -172,10 +190,10 @@ ee_start() {
   mkdir -p "$LOG_DIR"
   if ! running ee-relay; then
     local relay_cmd
-    printf -v relay_cmd 'source %q && exec python3 -u %q --bind %q' \
-      "$RUNTIME_ENV" "$REPO/deploy/ee_command_relay.py" "$ee_addr"
+    printf -v relay_cmd 'exec python3 -u %q --bind %q' "$REPO/deploy/ee_command_relay.py" "$ee_addr"
+    ros_cmd "$relay_cmd"
     : > "$LOG_DIR/ee-relay.log"
-    launch ee-relay bash -c "$relay_cmd"
+    launch ee-relay "${ROS_CLEAN_ENV[@]}" bash -c "$_ros_cmd"
     wait_log ee-relay 'single-writer lock' 20
   fi
   if ! running node; then
