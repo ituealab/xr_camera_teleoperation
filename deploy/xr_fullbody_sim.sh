@@ -15,6 +15,8 @@
 #       e.g. start -- --source quest                                        (the live Quest server, :5596)
 #            start -- --source script --scenario all                        (scripted operator)
 #            start -- --source quest --xr-replay data/fullbody-runs/<time>  (a recorded headset session)
+#   deploy/xr_fullbody_sim.sh ee [--course NAME] [--no-viewer] [--no-start] [--ee-addr ZMQ]
+#                                                     # sim + SONIC (no quest/cameras) + fullbody_node --source ee
 #   deploy/xr_fullbody_sim.sh node NODE_ARGS...      # (re)start only the node
 #   deploy/xr_fullbody_sim.sh stop [NAME] | status | logs   # stop everything, or one process
 #   deploy/xr_fullbody_sim.sh key 9                  # sim key: 9 = band on/off, backspace = reset robot
@@ -51,11 +53,12 @@ tmux_new_session() {
 }
 launch() {
   local name=$1; shift
-  local cmd
+  local cmd env_prefix=""
+  [[ -n "${XRCAM_CONFIGS:-}" ]] && printf -v env_prefix 'export XRCAM_CONFIGS=%q; ' "$XRCAM_CONFIGS"
   printf -v cmd '%q ' "$@"
   # tee keeps the process attached to the tmux terminal (stdin keys) while logging everything
   printf -v cmd '%s 2>&1 | tee -i %q' "$cmd" "$LOG_DIR/$name.log"
-  tmux_new_session -d -s "$PREFIX-$name" -c "$REPO" -x 200 -y 50 "bash -c $(printf '%q' "set -o pipefail; $cmd")"
+  tmux_new_session -d -s "$PREFIX-$name" -c "$REPO" -x 200 -y 50 "bash -c $(printf '%q' "set -o pipefail; ${env_prefix}$cmd")"
 }
 stop_one() {
   local name=$1 pid timeout_s=10
@@ -222,6 +225,34 @@ EOF
       printf 'Drive it: %s start -- --source quest   (or: %s node ...)\n' "$0" "$0"
     fi
     ;;
+  ee)
+    shift
+    if [[ "${1:-}" == stop ]]; then
+      stop_one node
+      printf 'Stopped EE node (sim/SONIC kept running; full shutdown: %s stop).\n' "$0"
+      exit 0
+    fi
+    course=$(sed -n 's/^course: *\([^ #]*\).*/\1/p' "$REPO/configs/sonic_sim.yaml")
+    viewer=1
+    ee_start=1
+    ee_addr=""
+    while (($#)); do
+      case "$1" in
+        --course) course=$2; shift ;;
+        --no-viewer) viewer=0 ;;
+        --no-start) ee_start=0 ;;
+        --ee-addr) ee_addr=$2; shift ;;
+        *) printf 'Unknown ee option: %s\n' "$1" >&2; exit 2 ;;
+      esac
+      shift
+    done
+    start_stack "$course" "$viewer" 0 0
+    node_args=(--source ee)
+    ((ee_start)) && node_args+=(--ee-start)
+    [[ -n "$ee_addr" ]] && node_args+=(--ee-addr "$ee_addr")
+    start_node "${node_args[@]}"
+    printf 'EE mode up (SONIC sole lowcmd/Dex3 writer). Feed with tools/ee_play.py or ee_command_relay.py.\n'
+    ;;
   node)
     shift
     (($#)) || { printf 'Usage: %s node NODE_ARGS... (see fullbody/node.py --help)\n' "$0" >&2; exit 2; }
@@ -260,5 +291,5 @@ EOF
   logs)
     tail -n 40 -F "$LOG_DIR/sim.log" "$LOG_DIR/sonic.log" "$LOG_DIR/bridge.log" "$LOG_DIR/quest.log" "$LOG_DIR/node.log"
     ;;
-  *) printf 'Usage: %s morning [--no-viewer] | start [--course NAME] [--no-viewer] [--no-cameras] [--no-quest] [-- NODE_ARGS] | node NODE_ARGS | stop [NAME] | status | key K | attach NAME | logs\n' "$0" >&2; exit 2 ;;
+  *) printf 'Usage: %s morning [--no-viewer] | start [--course NAME] [--no-viewer] [--no-cameras] [--no-quest] [-- NODE_ARGS] | ee [--course NAME] [--no-viewer] [--no-start] [--ee-addr ZMQ | stop] | node NODE_ARGS | stop [NAME] | status | key K | attach NAME | logs\n' "$0" >&2; exit 2 ;;
 esac

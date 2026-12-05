@@ -167,12 +167,42 @@ class FullBodyCommand:
 
 
 @dataclass(frozen=True)
+class EETarget:
+    """One robot_runtime `/ee/command` (robot_runtime_interfaces/EECommand) as the EE source sees it
+    (fullbody/ee_source.py; wire format fullbody/ee_wire.py). Palm poses are 4x4 in robot_runtime's `torso_link` frame
+    (g1-kinematics URDF), Dex3 targets raw motor radians in DDS slot order, exactly as the message carries them.
+    `t` is the relay's receive time (time.time() on the node's machine): staleness is judged on it alone; `stamp`
+    (the command's creation time) and `ttl` are kept for the log."""
+    t: float
+    seq: int                                 # relay counter, increases by one per forwarded command
+    command_id: str
+    stamp: float
+    ttl: float
+    left_palm: np.ndarray
+    right_palm: np.ndarray
+    left_hand: np.ndarray
+    right_hand: np.ndarray
+
+    def __post_init__(self):
+        for name in ("left_palm", "right_palm"):
+            object.__setattr__(self, name, _pose(getattr(self, name), name))
+        for name in ("left_hand", "right_hand"):
+            a = np.asarray(getattr(self, name), dtype=float).reshape(-1)
+            if a.shape != (N_HAND_JOINTS,) or not np.all(np.isfinite(a)):
+                raise ValueError(f"{name}: expected {N_HAND_JOINTS} finite joint targets")
+            object.__setattr__(self, name, a)
+        if not all(math.isfinite(x) for x in (self.t, self.stamp, self.ttl)):
+            raise ValueError("t, stamp and ttl must be finite")
+
+
+@dataclass(frozen=True)
 class OperatorData:
     """Everything the operator side delivered by this tick. The node logs it and replay feeds it back, so a source
     is a deterministic function of (time, OperatorData, State) sequences."""
     frame: Optional[XRFrame] = None          # latest xr_frame received (a full snapshot), None before the first
     settings: OperatorSettings = field(default_factory=OperatorSettings)   # current panel settings (node-owned)
     ui: tuple = ()                           # UiActions confirmed on the headset panel since the previous tick
+    ee: Optional[EETarget] = None            # latest /ee/command received (EE source only), None before the first
 
 
 @dataclass(frozen=True)
@@ -183,7 +213,8 @@ class SourceResult:
 
 class InputSource(Protocol):
     """The operator side of the node (PLAN §4: "girdi kaynağı soyut"). Implementations: fullbody/quest_source.py
-    (headset, xr_frame) and fullbody/scripted.py (scenarios). Pure and deterministic: no I/O, no clock reads."""
+    (headset, xr_frame), fullbody/scripted.py (scenarios) and fullbody/ee_source.py (a model's /ee/command stream).
+    Pure and deterministic: no I/O, no clock reads."""
 
     def describe(self) -> dict:
         """What this source is, enough to rebuild it for replay (stored in the run's meta.json)."""

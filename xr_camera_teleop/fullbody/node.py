@@ -4,6 +4,8 @@
     data/xr-env/bin/python -m xr_camera_teleop.fullbody.node --source script --scenario square
     data/xr-env/bin/python -m xr_camera_teleop.fullbody.node --source quest
     data/xr-env/bin/python -m xr_camera_teleop.fullbody.node --source quest --xr-replay data/fullbody-runs/<time>
+    data/xr-env/bin/python -m xr_camera_teleop.fullbody.node --source ee [--ee-start]   (a model's /ee/command stream,
+        fullbody/ee_source.py; deploy/ee_command_relay.py feeds it on the robot, tools/ee_play.py in the sim)
 
 One tick (`NodeCore.step`, pure):
 
@@ -51,6 +53,9 @@ from typing import Optional
 import numpy as np
 import yaml
 
+from xr_camera_teleop.fullbody import ee_wire
+from xr_camera_teleop.fullbody.arms import ArmsParams
+from xr_camera_teleop.fullbody.ee_source import EEParams, EESource, target_from_wire
 from xr_camera_teleop.fullbody.operator_link import ActionInbox, LinkError, NodeStatus, action_to_dict
 from xr_camera_teleop.fullbody.quest_source import QuestParams, QuestSource
 from xr_camera_teleop.fullbody.runlog import RunWriter, new_run_dir
@@ -95,6 +100,11 @@ def make_source(desc: dict, fullbody_cfg: dict) -> InputSource:
                             start_timeout_s=desc.get("start_timeout_s", 90.0))
     if desc["kind"] == "quest":
         return QuestSource(QuestParams.from_config(fullbody_cfg["quest"]))
+    if desc["kind"] == "ee":
+        params = EEParams.from_config({**fullbody_cfg.get("ee", {}), **desc.get("overrides", {})})
+        return EESource(params, ArmsParams.from_config(fullbody_cfg["quest"]["arms"]),
+                        Postures.from_config(fullbody_cfg["postures"]).hands_open,
+                        auto_start=desc.get("auto_start", False))
     raise ValueError(f"unknown source kind {desc['kind']!r}")
 
 
@@ -159,7 +169,7 @@ class NodeCore:
         """`data` is what the operator side delivered: the latest frame and the panel actions received since the
         previous tick (`data.ui`; its `settings` are not read, the node owns them)."""
         ui, panel_notes = self._apply_panel(tuple(data.ui))
-        seen = OperatorData(frame=data.frame, settings=self.settings, ui=ui)
+        seen = OperatorData(frame=data.frame, settings=self.settings, ui=ui, ee=data.ee)
         inp = self.source.step(now, seen, self.supervisor.state)
         if node_events:
             inp = replace(inp, events=tuple(inp.events) + tuple(node_events))
@@ -346,6 +356,41 @@ class RecordedXRFrames:
         pass
 
 
+class EEInput:
+    """Latest robot_runtime /ee/command from deploy/ee_command_relay.py (SUB, conflated; fullbody/ee_wire.py)."""
+
+    def __init__(self, addr: str):
+        import zmq
+
+        self._zmq = zmq
+        self.sub = zmq.Context.instance().socket(zmq.SUB)
+        self.sub.setsockopt(zmq.CONFLATE, 1)
+        self.sub.setsockopt(zmq.LINGER, 0)
+        self.sub.setsockopt(zmq.SUBSCRIBE, b"")
+        self.sub.connect(addr)
+        self.target = None
+        self.wire: Optional[dict] = None
+
+    def poll(self):
+        """(new EETarget or None, decode error or None)."""
+        try:
+            raw = self.sub.recv(self._zmq.NOBLOCK)
+        except self._zmq.Again:
+            return None, None
+        try:
+            wire = ee_wire.decode(raw)
+            target = target_from_wire(wire)
+        except (ee_wire.EEWireError, ValueError) as e:
+            return None, str(e)
+        if self.target is not None and target.seq <= self.target.seq and target.t <= self.target.t:
+            return None, None                      # a relay restart begins at seq 1 with a newer time: accepted
+        self.target, self.wire = target, wire
+        return target, None
+
+    def close(self):
+        self.sub.close()
+
+
 class PanelLink:
     """The headset panel's end in the node (fullbody/operator_link.py): panel actions in (SUB, connect to the Quest
     server's PUB), node status out (PUB, bound)."""
@@ -434,6 +479,7 @@ def run(source: InputSource, cfg: dict, run_dir: Optional[Path], config_path: Pa
     xr = None
     if isinstance(source, QuestSource):
         xr = RecordedXRFrames(xr_replay) if xr_replay else XRFrameInput(node_cfg["xr_frame_addr"])
+    ee = EEInput(source.p.addr) if isinstance(source, EESource) else None
     panel = None if xr_replay else PanelLink(node_cfg["ui_addr"], node_cfg["status_addr"],
                                               float(node_cfg["ui_max_age_s"]))
     meta = run_meta(source, cfg, config_path)
@@ -482,7 +528,16 @@ def run(source: InputSource, cfg: dict, run_dir: Optional[Path], config_path: Pa
                     print(f"[node] bad panel message: {err}", flush=True)
                     if writer:
                         writer.write("ui_error", now, error=err)
-            data = OperatorData(frame=frame, ui=actions)
+            if ee is not None and shutdown_at is None:
+                new, err = ee.poll()
+                if err is not None:
+                    print(f"[node] bad EE command: {err}", flush=True)
+                    if writer:
+                        writer.write("ee_error", now, error=err)
+                if new is not None and writer:
+                    writer.write("ee_command", now, command=ee.wire)
+            data = OperatorData(frame=frame, ui=actions,
+                                ee=None if (ee is None or shutdown_at is not None) else ee.target)
             if robot is not None and writer:
                 writer.write("robot", robot[0], state=robot[1].to_dict())
 
@@ -490,10 +545,10 @@ def run(source: InputSource, cfg: dict, run_dir: Optional[Path], config_path: Pa
             replay_done = isinstance(xr, RecordedXRFrames) and xr.finished
             if shutdown_at is None and (signals["n"] or source.result is not None or replay_done):
                 shutdown_at = now
-                if core.lifecycle.phase is not Phase.STOPPING and core.supervisor.state in (State.ACTIVE,
-                                                                                           State.PAUSED):
-                    node_events = (Event.DISENGAGE,)
                 release_until = now + float(node_cfg["release_s"])
+            if shutdown_at is not None and core.lifecycle.phase is not Phase.STOPPING \
+                    and core.supervisor.state in (State.ACTIVE, State.PAUSED):
+                node_events = (Event.DISENGAGE,)
 
             tick = core.step(now, data, obs, node_events, body_q=body_q)
             link.send_tick(tick)
@@ -548,6 +603,8 @@ def run(source: InputSource, cfg: dict, run_dir: Optional[Path], config_path: Pa
         link.close()
         if xr is not None:
             xr.close()
+        if ee is not None:
+            ee.close()
         if panel is not None:
             panel.close()
     if result is not None:
@@ -558,7 +615,11 @@ def run(source: InputSource, cfg: dict, run_dir: Optional[Path], config_path: Pa
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--source", choices=["script", "quest"], required=True)
+    ap.add_argument("--source", choices=["script", "quest", "ee"], required=True)
+    ap.add_argument("--ee-start", action="store_true",
+                    help="ee source: send SONIC `start` once (SONIC takes control and the robot stands); without it "
+                         "the node waits for SONIC to be controlling already")
+    ap.add_argument("--ee-addr", metavar="ZMQ", help="ee source: the relay's PUB address (default: fullbody.yaml ee.addr)")
     ap.add_argument("--scenario", choices=[*SCENARIOS, "all"], help="script source: what to play")
     ap.add_argument("--keep-running", action="store_true",
                     help="script source: do not STOP SONIC at the end (leave the robot standing)")
@@ -577,11 +638,17 @@ def main(argv=None) -> int:
         ap.error("--source script needs --scenario")
     if a.xr_replay and a.source != "quest":
         ap.error("--xr-replay belongs to --source quest")
+    if (a.ee_start or a.ee_addr) and a.source != "ee":
+        ap.error("--ee-start / --ee-addr belong to --source ee")
     cfg = load_config(a.config, a.sonic_config)
     if a.no_finger_retarget:
         cfg["fullbody"]["quest"]["hands"]["retarget"] = False
-    desc = {"kind": "script", "scenario": a.scenario, "stop_at_end": not a.keep_running} if a.source == "script" \
-        else {"kind": "quest"}
+    if a.source == "script":
+        desc = {"kind": "script", "scenario": a.scenario, "stop_at_end": not a.keep_running}
+    elif a.source == "ee":
+        desc = {"kind": "ee", "auto_start": a.ee_start, "overrides": {"addr": a.ee_addr} if a.ee_addr else {}}
+    else:
+        desc = {"kind": "quest"}
     source = make_source(desc, cfg["fullbody"])
     run_dir = None if a.no_log else (a.run_dir or new_run_dir())
     return run(source, cfg, run_dir, a.config, a.xr_replay)

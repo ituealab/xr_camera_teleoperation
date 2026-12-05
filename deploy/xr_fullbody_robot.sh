@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
-# Full-body Quest teleop on the real robot (PC2), the counterpart of deploy/xr_fullbody_sim.sh (PLAN D11: same
-# process graph, the DDS end is the robot). docs/quest-sonic/ROBOT.md. Aliases (deploy/setup_robot_fullbody.sh):
+# Full-body Quest teleop and EE model arm control on the real robot (PC2), the counterpart of deploy/xr_fullbody_sim.sh
+# (PLAN D11: same process graph, the DDS end is the robot). docs/quest-sonic/ROBOT.md. Aliases (deploy/setup_robot_fullbody.sh):
 #   sonic-quest  = this sonic    SONIC v1.1 (zmq_manager, configs/sonic_robot.yaml) in the FOREGROUND of this
 #                                terminal: `o` = emergency stop. Never relaunched by anything: every start ramps all
 #                                joints to the default pose, so it is always the operator's command.
 #   quest        = this start    camera (RealSense IR stereo -> :5605), Quest server (https://<robot>/, :5596 xr_frame,
 #                                panel), fullbody_node (--source quest, the robot SONIC config); one tmux session each,
 #                                logs in ~/.local/state/xr_fullbody; idempotent (starts only what is not running)
-#   quest stop [NAME] | status | logs | attach camera|quest|node
+#   quest ee     = this ee       EE model arm control (SONIC sole rt/lowcmd + rt/dex3/*/cmd writer; ee_runtime ONLY
+#                                with enabled:=false to publish /ee/state): ee_command_relay.py (/ee/command -> ZMQ,
+#                                single-writer lock on /ee/status) + fullbody_node (--source ee, robot SONIC config).
+#   quest ee [start] [--ee-start] [--ee-addr ZMQ] | ee stop | ee status | ee logs | ee attach ee-relay|node
+#   quest stop [NAME] | status | logs | attach camera|quest|ee-relay|node
 set -euo pipefail
 # An interactive robot shell sources the ROS Foxy / robot_runtime env (g1_ros_env/env.sh): its PYTHONPATH points at
-# python 3.8 packages (numpy among them) and breaks our conda envs. Our processes never use ROS python.
+# python 3.8 packages (numpy among them) and breaks our conda envs. Our conda processes never use ROS python;
+# ee-relay explicitly sources RUNTIME_ENV inside its own tmux shell.
 unset PYTHONPATH PYTHONHOME
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 LOG_DIR="$HOME/.local/state/xr_fullbody"
@@ -21,11 +26,15 @@ QUEST_HEALTH=http://127.0.0.1:8771/health
 ROBOT_IP="${ROBOT_IP:-192.168.1.164}"           # aksoy-lab, static (ROBOT.md)
 QUEST_URL="https://$ROBOT_IP"                   # :443 -> :8012 (quest-https-redirect.service)
 SONIC_CONFIG="$REPO/configs/sonic_robot.yaml"
+RUNTIME_ENV="${ROBOT_RUNTIME_ENV:-$HOME/robot_runtime/scripts/runtime-env.sh}"
+EE_ADDR_DEFAULT="${EE_ADDR:-tcp://127.0.0.1:5593}"
 # 848x480 (vfov 58 deg, ~17 Mbit/s): 1280x800 (~40 Mbit/s) stalled the PC2's USB Wi-Fi up to ~0.6 s, and the head data
 # from the Quest waited behind it. XR_CAMERA_MODE=1280x800@30 brings the full sensor back.
 CAMERA_ARGS=(--bind tcp://127.0.0.1:5605 --mode "${XR_CAMERA_MODE:-848x480@30}" --quality "${XR_CAMERA_QUALITY:-80}")
 PREFIX=xr-fullbody
-NAMES=(camera quest node)
+QUEST_NAMES=(camera quest node)
+EE_NAMES=(ee-relay node)
+ALL_NAMES=(camera quest ee-relay node)
 
 running() { tmux has-session -t "=$PREFIX-$1" 2>/dev/null; }
 launch() {
@@ -59,8 +68,34 @@ free_camera() {   # Unitree's video hubs hold the RealSense's UVC nodes (g1_ros_
   sudo -n "$HOME/g1_ros_env/tools/free-camera" >/dev/null || printf 'UYARI: Unitree video servisleri durdurulamadı; kamera meşgul olabilir.\n' >&2
 }
 
+check_single_writer() {
+  # Tek yazar kuralı: SONIC kontrol ederken rt/lowcmd ve rt/dex3/*/cmd tek yazarı SONIC'tir.
+  # ee_runtime yalnız enabled:=false ile (/ee/state yayını için) çalışabilir; relay de /ee/status'u izler.
+  local ee_procs
+  ee_procs=$(pgrep -af 'ee_runtime' 2>/dev/null | grep -v 'ee_command_relay' || true)
+  if [[ -n "$ee_procs" ]] && grep -qE '(^|[[:space:]])enabled:=[Tt][Rr][Uu][Ee]([[:space:]]|$)' <<<"$ee_procs"; then
+    printf 'HATA (tek yazar kuralı): ee_runtime enabled:=true ile çalışıyor.\n' >&2
+    printf 'SONIC açıkken rt/lowcmd ve rt/dex3/*/cmd tek yazarı SONIC olmalıdır.\n' >&2
+    printf 'ee_runtime yalnız enabled:=false ile (/ee/state yayını için) çalışabilir.\n' >&2
+    return 1
+  fi
+  if [[ -f "$RUNTIME_ENV" ]]; then
+    local st
+    st=$(timeout 2 bash -c "source $(printf '%q' "$RUNTIME_ENV") >/dev/null 2>&1 && ros2 topic echo --once /ee/status 2>/dev/null" || true)
+    if grep -qE '^[[:space:]]*enabled:[[:space:]]*[Tt][Rr][Uu][Ee][[:space:]]*$' <<<"$st"; then
+      printf 'HATA (tek yazar kuralı): /ee/status enabled: true bildiriyor (SONIC ile iki lowcmd yazarı yasak).\n' >&2
+      printf "Önce kapatın: ros2 service call /ee/set_enabled std_srvs/srv/SetBool '{data: false}'\n" >&2
+      return 1
+    fi
+  fi
+}
+
 start() {
   [[ -x "$NODE_PY" && -x "$QUEST_PY" ]] || { printf 'Ortam yok: önce  bash %s/deploy/setup_robot_fullbody.sh\n' "$REPO" >&2; exit 1; }
+  if running ee-relay; then
+    printf 'EE modu (ee-relay) çalışıyor; Quest moduna geçmeden önce durdurun: %s ee stop\n' "$0" >&2
+    exit 1
+  fi
   mkdir -p "$LOG_DIR"
   if ! running camera; then
     if [[ -f "$REPO/deploy/realsense_ir_stream.py" ]]; then
@@ -74,6 +109,7 @@ start() {
     if curl -fsS --max-time 2 "$QUEST_HEALTH" >/dev/null 2>&1; then
       printf 'Başka bir Quest sunucusu %s adresinde cevap veriyor; bizimki başlatılmadı.\n' "$QUEST_HEALTH" >&2
     else
+      : > "$LOG_DIR/quest.log"
       launch quest "$QUEST_PY" -u -m xr_camera_teleop.operator.quest.server --camera tcp://127.0.0.1:5605 --view ego
       wait_log quest 'Quest browser' 60
     fi
@@ -83,7 +119,7 @@ start() {
   fi
   sleep 2
   local failed=0
-  for name in "${NAMES[@]}"; do
+  for name in "${QUEST_NAMES[@]}"; do
     running "$name" || { printf 'BAŞARISIZ: %s çalışmıyor. Log: %s/%s.log\n' "$name" "$LOG_DIR" "$name" >&2; failed=1; }
   done
   ((failed)) && exit 1
@@ -96,6 +132,76 @@ start() {
      Shutdown: quest stop, then Ctrl-C in the SONIC terminal.
 
 EOF
+}
+
+ee_start() {
+  local ee_start_flag=0 ee_addr="$EE_ADDR_DEFAULT"
+  while (($#)); do
+    case "$1" in
+      --ee-start) ee_start_flag=1 ;;
+      --ee-addr) ee_addr="${2:?--ee-addr bir ZMQ adresi ister}"; shift ;;
+      --runtime-env) RUNTIME_ENV="${2:?--runtime-env bir yol ister}"; shift ;;
+      *) printf 'Bilinmeyen ee seçeneği: %s\n' "$1" >&2; exit 2 ;;
+    esac
+    shift
+  done
+  [[ -x "$NODE_PY" ]] || { printf 'Ortam yok: önce  bash %s/deploy/setup_robot_fullbody.sh\n' "$REPO" >&2; exit 1; }
+  [[ -f "$RUNTIME_ENV" ]] || { printf 'robot_runtime ortam dosyası yok: %s (ROBOT_RUNTIME_ENV veya --runtime-env verin)\n' "$RUNTIME_ENV" >&2; exit 1; }
+  if running quest || running camera; then
+    printf 'Quest modu çalışıyor; EE moduna geçmeden önce durdurun: %s stop\n' "$0" >&2
+    exit 1
+  fi
+  check_single_writer
+  mkdir -p "$LOG_DIR"
+  if ! running ee-relay; then
+    local relay_cmd
+    printf -v relay_cmd 'source %q && exec python3 -u %q --bind %q' \
+      "$RUNTIME_ENV" "$REPO/deploy/ee_command_relay.py" "$ee_addr"
+    : > "$LOG_DIR/ee-relay.log"
+    launch ee-relay bash -c "$relay_cmd"
+    wait_log ee-relay 'single-writer lock' 20
+  fi
+  if ! running node; then
+    local node_args=(--source ee --sonic-config "$SONIC_CONFIG" --ee-addr "$ee_addr")
+    ((ee_start_flag)) && node_args+=(--ee-start)
+    launch node "$NODE_PY" -u -m xr_camera_teleop.fullbody.node "${node_args[@]}"
+  fi
+  sleep 2
+  local failed=0
+  for name in "${EE_NAMES[@]}"; do
+    running "$name" || { printf 'BAŞARISIZ: %s çalışmıyor. Log: %s/%s.log\n' "$name" "$LOG_DIR" "$name" >&2; failed=1; }
+  done
+  ((failed)) && exit 1
+  cat <<EOF
+
+  EE modu hazır (relay: /ee/command -> $ee_addr, tek yazar kilidi: /ee/status).
+  - Tek yazar kuralı: SONIC (sonic-quest) rt/lowcmd ve rt/dex3/*/cmd tek yazarıdır;
+    ee_runtime yalnız enabled:=false ile (/ee/state için) çalışmalıdır.
+  - /ee/status enabled: true görülürse ee-relay yayını kalıcı kilitler ve node STANDBY'a geçer.
+  - SONIC ayrı terminalde açık olmalıdır (sonic-quest; o = acil durdurma).
+    (--ee-start verilmediyse SONIC zaten kontrol ediyor olmalı; gerekirse: $0 ee --ee-start)
+  - Durdurma: $0 ee stop  (node STANDBY'a bırakır, relay durur), ardından SONIC terminalinde Ctrl-C.
+
+EOF
+}
+
+ee_cmd() {
+  case "${1:-start}" in
+    start) (($#)) && shift; ee_start "$@" ;;
+    --*) ee_start "$@" ;;
+    stop)
+      for n in node ee-relay; do stop_one "$n"; done
+      printf 'EE modu durduruldu.\n' ;;
+    status)
+      for n in "${EE_NAMES[@]}"; do printf '%-9s %s\n' "$n" "$(running "$n" && echo çalışıyor || echo kapalı)"; done ;;
+    logs)
+      tail -n 30 "$LOG_DIR"/{ee-relay,node}.log 2>/dev/null || true ;;
+    attach)
+      tmux attach -t "=$PREFIX-${2:?ee attach ee-relay|node}" ;;
+    *)
+      printf 'Kullanım: %s ee [start] [--ee-start] [--ee-addr ZMQ] [--runtime-env PATH] | ee stop | ee status | ee logs | ee attach ee-relay|node\n' "$0" >&2
+      exit 2 ;;
+  esac
 }
 
 sonic() {
@@ -115,15 +221,21 @@ sonic() {
 
 case "${1:-start}" in
   start) start ;;
+  ee) shift; ee_cmd "$@" ;;
   sonic) sonic ;;
   stop)
-    if [[ -n "${2:-}" ]]; then stop_one "$2"; else for n in node quest camera; do stop_one "$n"; done; fi
+    if [[ -n "${2:-}" ]]; then
+      [[ " ${ALL_NAMES[*]} " == *" $2 "* ]] || { printf 'Bilinmeyen süreç: %s (%s)\n' "$2" "${ALL_NAMES[*]}" >&2; exit 2; }
+      stop_one "$2"
+    else
+      for n in node ee-relay quest camera; do stop_one "$n"; done
+    fi
     printf 'Durduruldu.\n' ;;
   status)
-    for n in "${NAMES[@]}"; do printf '%-7s %s\n' "$n" "$(running "$n" && echo çalışıyor || echo kapalı)"; done
+    for n in "${ALL_NAMES[@]}"; do printf '%-9s %s\n' "$n" "$(running "$n" && echo çalışıyor || echo kapalı)"; done
     curl -fsS --max-time 2 "$QUEST_HEALTH" 2>/dev/null | head -c 400 && echo || true
     printf 'Quest adresi: %s\n' "$QUEST_URL" ;;
-  logs) tail -n 30 "$LOG_DIR"/{camera,quest,node}.log 2>/dev/null || true ;;
-  attach) tmux attach -t "=$PREFIX-${2:?attach camera|quest|node}" ;;
-  *) printf 'Kullanım: quest [start] | stop [camera|quest|node] | status | logs | attach NAME ; sonic-quest\n' >&2; exit 2 ;;
+  logs) tail -n 30 "$LOG_DIR"/{camera,quest,ee-relay,node}.log 2>/dev/null || true ;;
+  attach) tmux attach -t "=$PREFIX-${2:?attach camera|quest|ee-relay|node}" ;;
+  *) printf 'Kullanım: quest [start] | ee [start|stop|status|logs|attach] | stop [camera|quest|ee-relay|node] | status | logs | attach NAME ; sonic-quest\n' >&2; exit 2 ;;
 esac
