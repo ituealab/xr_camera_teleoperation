@@ -215,3 +215,7 @@ ee:
   front_min_m: -0.05             # wrist x in the torso frame; quest.arms' 0.08 would push a resting arm forward
   reach_m: 0.37                  # shoulder -> wrist; G1 full stretch 0.369 (quest.arms' 0.36 pulls the V3 rest pose in)
   torso: *torso_neutral          # SONIC torso_link target in the pelvis frame: upright, waist 0
+  idle_pose: none                # none: SONIC's own arms without a stream; home: hold HOME between model runs
+                                 # (node --ee-idle-pose home / --hold-home; ee_source.py docstring)
+  home_max_lin: 0.2              # m/s per wrist while easing to / holding HOME
+  home_max_ang: 1.0              # rad/s per wrist while easing to / holding HOME

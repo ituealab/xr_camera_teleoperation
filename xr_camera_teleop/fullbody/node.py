@@ -620,6 +620,11 @@ def main(argv=None) -> int:
                     help="ee source: send SONIC `start` once (SONIC takes control and the robot stands); without it "
                          "the node waits for SONIC to be controlling already")
     ap.add_argument("--ee-addr", metavar="ZMQ", help="ee source: the relay's PUB address (default: fullbody.yaml ee.addr)")
+    ap.add_argument("--ee-idle-pose", choices=["none", "home"],
+                    help="ee source: the arms without a model stream (default: fullbody.yaml ee.idle_pose). home: raise "
+                         "them to HOME once SONIC controls, return there after each model run; the node's stop lowers them")
+    ap.add_argument("--hold-home", dest="ee_idle_pose", action="store_const", const="home",
+                    help="ee source: same as --ee-idle-pose home")
     ap.add_argument("--scenario", choices=[*SCENARIOS, "all"], help="script source: what to play")
     ap.add_argument("--keep-running", action="store_true",
                     help="script source: do not STOP SONIC at the end (leave the robot standing)")
@@ -638,15 +643,18 @@ def main(argv=None) -> int:
         ap.error("--source script needs --scenario")
     if a.xr_replay and a.source != "quest":
         ap.error("--xr-replay belongs to --source quest")
-    if (a.ee_start or a.ee_addr) and a.source != "ee":
-        ap.error("--ee-start / --ee-addr belong to --source ee")
+    if (a.ee_start or a.ee_addr or a.ee_idle_pose) and a.source != "ee":
+        ap.error("--ee-start / --ee-addr / --ee-idle-pose / --hold-home belong to --source ee")
     cfg = load_config(a.config, a.sonic_config)
     if a.no_finger_retarget:
         cfg["fullbody"]["quest"]["hands"]["retarget"] = False
     if a.source == "script":
         desc = {"kind": "script", "scenario": a.scenario, "stop_at_end": not a.keep_running}
     elif a.source == "ee":
-        desc = {"kind": "ee", "auto_start": a.ee_start, "overrides": {"addr": a.ee_addr} if a.ee_addr else {}}
+        overrides = {"addr": a.ee_addr} if a.ee_addr else {}
+        if a.ee_idle_pose:
+            overrides["idle_pose"] = a.ee_idle_pose
+        desc = {"kind": "ee", "auto_start": a.ee_start, "overrides": overrides}
     else:
         desc = {"kind": "quest"}
     source = make_source(desc, cfg["fullbody"])

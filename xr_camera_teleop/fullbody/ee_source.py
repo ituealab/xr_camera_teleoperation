@@ -38,6 +38,17 @@ Stream timing (`t` = relay receive time; the node and the relay share a clock):
                    SONIC's own upper body, hands open, legs standing); "pause" reports the input not live (PAUSED:
                    arms eased to neutral, resumes by itself when the stream is back).
 The source never sends STOP: SONIC keeps the robot standing until the operator stops it.
+
+Idle pose (`ee.idle_pose`, node --ee-idle-pose / --hold-home):
+  none             the timing above: the arms are SONIC's own (STANDBY) whenever no model drives them.
+  home             between model runs the arms wait in HOME (robot_runtime's /ee/home: every arm joint 0, forearms
+                   forward, Dex3 open = 0 rad) instead of SONIC's lowered arms. In STANDBY with SONIC controlling the
+                   source ENGAGEs without a stream (the supervisor blends in over engage_blend_s) and tracks HOME through
+                   the same limits; a fresh stream takes over from wherever the limiter is (no STANDBY in between);
+                   after hold_s without a fresh command the target eases back to HOME at home_max_lin / home_max_ang
+                   and waits there (no DISENGAGE, no timeout). Leaving ACTIVE/PAUSED by anything else (the node's
+                   shutdown DISENGAGE on `ee stop` / SIGINT, an external DISENGAGE) disarms HOME: the source stays in
+                   STANDBY (SONIC's lowered arms) and engages again only for a fresh model stream, which re-arms it.
 """
 from __future__ import annotations
 
@@ -62,6 +73,12 @@ WRIST_IN_PALM = {s: inv_pose(T) for s, T in PALM_IN_WRIST.items()}
 URDF_TORSO_IN_SONIC_TORSO = pose(np.eye(3), [0.0, 0.0, -0.010])
 SONIC_TORSO_IN_URDF_TORSO = inv_pose(URDF_TORSO_IN_SONIC_TORSO)
 TIMEOUT_ACTIONS = ("standby", "pause")
+IDLE_POSES = ("none", "home")
+# HOME palms in robot_runtime's torso_link (x, y, z, qx, qy, qz, qw): g1-kinematics FK with every arm joint at 0, the
+# pose robot_runtime's /ee/home drives to. Dex3 open: every finger joint at 0 rad.
+HOME_PALM = {"left": (0.24524, 0.15165, 0.05123, 0.0, 0.0, 0.0, 1.0),
+             "right": (0.24524, -0.15164, 0.05123, 0.0, 0.0, 0.0, 1.0)}
+HOME_HAND = (0.0,) * 7
 
 
 @dataclass(frozen=True)
@@ -82,6 +99,9 @@ class EEParams:
                                        # in the V3 rest pose, 0.365 m from the shoulder)
     torso: tuple = ((-0.0040, 0.0, 0.0540), (0.0, 0.0, 0.0))   # SONIC torso_link target in the pelvis frame:
                                                                # (p, rpy_deg), the upright neutral (waist 0)
+    idle_pose: str = "none"            # "none": SONIC's own arms without a stream; "home": hold HOME (module docstring)
+    home_max_lin: float = 0.2          # m/s per wrist while easing to / holding HOME (the model's own: max_lin)
+    home_max_ang: float = 1.0          # rad/s per wrist while easing to / holding HOME
 
     @classmethod
     def from_config(cls, cfg: dict) -> "EEParams":
@@ -95,6 +115,10 @@ class EEParams:
         p = cls(**out)
         if p.timeout_action not in TIMEOUT_ACTIONS:
             raise ValueError(f"ee.timeout_action {p.timeout_action!r}: one of {TIMEOUT_ACTIONS}")
+        if p.idle_pose not in IDLE_POSES:
+            raise ValueError(f"ee.idle_pose {p.idle_pose!r}: one of {IDLE_POSES}")
+        if not (0 < p.home_max_lin <= p.max_lin and 0 < p.home_max_ang <= p.max_ang):
+            raise ValueError("ee: need 0 < home_max_lin <= max_lin and 0 < home_max_ang <= max_ang")
         if not 0 < p.fresh_s <= p.hold_s:
             raise ValueError("ee: need 0 < fresh_s <= hold_s")
         return p
@@ -135,6 +159,14 @@ def palm_in_urdf_torso(T_wrist_pelvis, side: str, T_torso_pelvis) -> np.ndarray:
     return SONIC_TORSO_IN_URDF_TORSO @ inv_pose(T_torso_pelvis) @ wrist_to_palm(T_wrist_pelvis, side)
 
 
+def home_target(now: float) -> EETarget:
+    """HOME as a command received at `now` (seq -1: not from the stream)."""
+    def T(p):
+        return pose(quat_to_mat([p[6], p[3], p[4], p[5]]), p[:3])
+    return EETarget(t=now, seq=-1, command_id="home", stamp=now, ttl=0.0, left_palm=T(HOME_PALM["left"]),
+                    right_palm=T(HOME_PALM["right"]), left_hand=np.array(HOME_HAND), right_hand=np.array(HOME_HAND))
+
+
 def clip_hand(q, side: str) -> np.ndarray:
     """Dex3 targets into SONIC's deployment range (both ends, unlike SONIC's own directional clamp)."""
     return np.clip(np.asarray(q, dtype=float), DEPLOY_MIN[side], DEPLOY_MAX[side])
@@ -159,6 +191,7 @@ class EESource:
         self._limiters = {s: PoseRateLimiter(params.max_lin, params.max_ang, MAX_STEP_DT) for s in SIDES}
         self._hands = {s: clip_hand(getattr(hands_open, s), s) for s in SIDES}
         self._t_hands: Optional[float] = None
+        self._home_armed = params.idle_pose == "home"    # HOME holds the arms between model runs (disarmed on release)
 
     def describe(self) -> dict:
         p = asdict(self.p)
@@ -174,6 +207,7 @@ class EESource:
     def _reset_tracking(self):
         for lim in self._limiters.values():
             lim.reset()
+            lim.max_lin, lim.max_ang = self.p.max_lin, self.p.max_ang
         self._hands = {s: clip_hand(getattr(self.hands_open, s), s) for s in SIDES}
         self._t_hands = None
 
@@ -209,6 +243,11 @@ class EESource:
                         hands=Hands(self._hands["left"].copy(), self._hands["right"].copy()))
         return intent, status
 
+    def _set_rate(self, home: bool):
+        lin, ang = (self.p.home_max_lin, self.p.home_max_ang) if home else (self.p.max_lin, self.p.max_ang)
+        for lim in self._limiters.values():
+            lim.max_lin, lim.max_ang = lin, ang
+
     def step(self, now: float, data: OperatorData, state: State) -> OperatorInput:
         p = self.p
         driving = state in (State.ACTIVE, State.PAUSED)
@@ -217,6 +256,7 @@ class EESource:
         elif not driving and self._was_driving:
             self._fresh_since = None         # leaving ACTIVE/PAUSED (e.g. external DISENGAGE): require fresh dwell
             self._last = None                # discard pre-disengage target so shutdown/release stays in STANDBY
+            self._home_armed = False         # HOME never leaves STANDBY by itself: shutdown lowers the arms for good
         self._was_driving = driving
         if data.ee is not None:
             self._last = data.ee
@@ -234,13 +274,31 @@ class EESource:
         if state is State.OFF and self.auto_start and not self._started:
             self._started = True
             events.append(Event.START)
+        home = p.idle_pose == "home" and self._home_armed
         if state is State.STANDBY:
             steady = self._fresh_since is not None and now - self._fresh_since >= p.engage_after_s - 1e-9
             if steady and (p.auto_engage or not self._timed_out):
                 events.append(Event.ENGAGE)
                 self._timed_out = False
+                if p.idle_pose == "home":
+                    self._home_armed = True  # a model stream engaged again: HOME is the idle pose once more
+            elif home:
+                events.append(Event.ENGAGE)  # SONIC is controlling: raise the arms to HOME without a stream
+        status["ee_idle_pose"] = p.idle_pose
         intent = Intent()
-        if driving and tgt is not None:
+        if driving and home:
+            # HOME mode: a live stream drives (held up to hold_s, as above); otherwise ease back to HOME and wait.
+            model = tgt is not None and age <= p.hold_s
+            if model:
+                status["ee_holding"] = not fresh
+            else:
+                status["ee_home"] = True
+                if tgt is not None:
+                    status["ee_timeout"] = True
+            self._set_rate(home=not model)
+            intent, st = self._intent(now, tgt if model else home_target(now))
+            status.update(st)
+        elif driving and tgt is not None:
             if age > p.hold_s:
                 status["ee_timeout"] = True
                 if p.timeout_action == "standby":

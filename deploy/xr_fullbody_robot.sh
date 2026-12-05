@@ -10,7 +10,9 @@
 #   quest ee     = this ee       EE model arm control (SONIC sole rt/lowcmd + rt/dex3/*/cmd writer; ee_runtime ONLY
 #                                with enabled:=false to publish /ee/state): ee_command_relay.py (/ee/command -> ZMQ,
 #                                single-writer lock on /ee/status) + fullbody_node (--source ee, robot SONIC config).
-#   quest ee [start] [--ee-start] [--ee-addr ZMQ] | ee stop | ee status | ee logs | ee attach ee-relay|node
+#   quest ee [start] [--ee-start] [--hold-home] [--ee-addr ZMQ] | ee stop | ee status | ee logs | ee attach ee-relay|node
+#                                --hold-home: the arms wait in HOME (forearms forward, hands open) between model runs
+#                                and return there after each run; `ee stop` lowers them (node STANDBY, SONIC stands)
 #   quest stop [NAME] | status | logs | attach camera|quest|ee-relay|node
 set -euo pipefail
 # An interactive robot shell sources the ROS Foxy / robot_runtime env (g1_ros_env/env.sh): its PYTHONPATH points at
@@ -149,10 +151,11 @@ EOF
 }
 
 ee_start() {
-  local ee_start_flag=0 ee_addr="$EE_ADDR_DEFAULT"
+  local ee_start_flag=0 ee_addr="$EE_ADDR_DEFAULT" hold_home=0
   while (($#)); do
     case "$1" in
       --ee-start) ee_start_flag=1 ;;
+      --hold-home) hold_home=1 ;;
       --ee-addr) ee_addr="${2:?--ee-addr bir ZMQ adresi ister}"; shift ;;
       --runtime-env) RUNTIME_ENV="${2:?--runtime-env bir yol ister}"; shift ;;
       *) printf 'Bilinmeyen ee seçeneği: %s\n' "$1" >&2; exit 2 ;;
@@ -178,6 +181,7 @@ ee_start() {
   if ! running node; then
     local node_args=(--source ee --sonic-config "$SONIC_CONFIG" --ee-addr "$ee_addr")
     ((ee_start_flag)) && node_args+=(--ee-start)
+    ((hold_home)) && node_args+=(--hold-home)
     launch node "$NODE_PY" -u -m xr_camera_teleop.fullbody.node "${node_args[@]}"
   fi
   sleep 2
@@ -213,7 +217,7 @@ ee_cmd() {
     attach)
       tmux attach -t "=$PREFIX-${2:?ee attach ee-relay|node}" ;;
     *)
-      printf 'Kullanım: %s ee [start] [--ee-start] [--ee-addr ZMQ] [--runtime-env PATH] | ee stop | ee status | ee logs | ee attach ee-relay|node\n' "$0" >&2
+      printf 'Kullanım: %s ee [start] [--ee-start] [--hold-home] [--ee-addr ZMQ] [--runtime-env PATH] | ee stop | ee status | ee logs | ee attach ee-relay|node\n' "$0" >&2
       exit 2 ;;
   esac
 }

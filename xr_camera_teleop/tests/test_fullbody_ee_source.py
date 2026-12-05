@@ -336,6 +336,131 @@ def test_external_disengage_stays_in_standby_during_release():
         t += 0.02
 
 
+# ---------------------------------------------------------------------------------------------------- HOME idle pose
+
+def test_home_constants_match_the_test_home_and_config_default_is_none():
+    from xr_camera_teleop.fullbody.ee_source import HOME_HAND, HOME_PALM
+    assert {s: list(v) for s, v in HOME_PALM.items()} == HOME and list(HOME_HAND) == OPEN
+    assert EEParams.from_config(FB["ee"]).idle_pose == "none"
+    with pytest.raises(ValueError):
+        EEParams.from_config({**FB["ee"], "idle_pose": "up"})
+    with pytest.raises(ValueError):
+        EEParams.from_config({**FB["ee"], "idle_pose": "home", "home_max_lin": 1.0})
+
+
+def _wrist(side, palm=None):
+    return wrist_in_pelvis(T7(palm or HOME[side]), side, EEParams.from_config(FB["ee"]).torso_pose())
+
+
+def test_home_engages_without_a_stream_and_holds_home():
+    """1: SONIC controlling (STANDBY), no /ee/command ever: ENGAGE once and hold HOME, hands open (0 rad)."""
+    src = source(idle_pose="home")
+    out = drive(src, lambda t: None, seconds=3.0)
+    engages = [t for t, _, i in out if Event.ENGAGE in i.events]
+    assert engages == [pytest.approx(0.02)]                              # the tick after START (STANDBY)
+    active = [i for t, s, i in out if s is State.ACTIVE]
+    assert active and all(i.live and i.status.get("ee_home") for i in active)
+    assert not any(Event.DISENGAGE in i.events for _, _, i in out)
+    for s in ("left", "right"):
+        np.testing.assert_allclose(active[-1].intent.__getattribute__(f"{s}_wrist"), _wrist(s), atol=1e-9)
+        np.testing.assert_allclose(getattr(active[-1].intent.hands, s), clip_hand(OPEN, s), atol=1e-9)
+    # the default (none) never engages without a stream
+    assert not any(Event.ENGAGE in i.events for _, _, i in drive(source(), lambda t: None, seconds=3.0))
+
+
+def test_home_hands_over_to_the_model_without_leaving_active():
+    """2: a fresh stream takes over from HOME in ACTIVE (no DISENGAGE / re-ENGAGE), rate limited, no jump."""
+    src = source(idle_pose="home")
+    far = [0.30, -0.05, 0.15] + HOME["right"][3:]
+    out = drive(src, lambda t: target(t, right=far) if t >= 2.0 else None, seconds=5.0)
+    assert sum(Event.ENGAGE in i.events for _, _, i in out) == 1
+    assert not any(Event.DISENGAGE in i.events for _, _, i in out)
+    active = [(t, i) for t, s, i in out if s is State.ACTIVE]
+    assert all(s is State.ACTIVE for t, s, _ in out if t >= 0.04)
+    steps = [np.linalg.norm(b.intent.right_wrist[:3, 3] - a.intent.right_wrist[:3, 3])
+             for (_, a), (_, b) in zip(active, active[1:])]
+    assert max(steps) <= src.p.max_lin * 0.02 + 1e-9
+    assert any(st > src.p.home_max_lin * 0.02 + 1e-6 for st in steps)   # the model drives at its own rate
+    np.testing.assert_allclose(active[-1][1].intent.right_wrist, _wrist("right", far), atol=1e-9)
+    assert not active[-1][1].status.get("ee_home")
+
+
+def test_home_returns_softly_after_the_stream_stops_and_waits():
+    """3: stream stops (stop_task): held for hold_s, then eased back to HOME at home_max_lin, still ACTIVE."""
+    src = source(idle_pose="home")
+    far = [0.30, -0.05, 0.15] + HOME["right"][3:]
+    out = drive(src, lambda t: target(t, right=far) if 1.0 <= t < 3.0 else None, seconds=7.0)
+    assert not any(Event.DISENGAGE in i.events for _, _, i in out)
+    assert sum(Event.ENGAGE in i.events for _, _, i in out) == 1
+    after = [(t, i) for t, s, i in out if t >= 3.0]
+    assert all(s is State.ACTIVE for t, s, _ in out if t >= 0.04)
+    held = [i for t, i in after if t < 2.98 + src.p.hold_s - 0.01]
+    np.testing.assert_allclose(held[-1].intent.right_wrist, _wrist("right", far), atol=1e-9)
+    homing = [i for t, i in after if i.status.get("ee_home")]
+    assert homing and homing[0].status.get("ee_timeout")
+    first = next(t for t, i in after if i.status.get("ee_home"))
+    assert first == pytest.approx(2.98 + src.p.hold_s, abs=0.025)
+    steps = [np.linalg.norm(b.intent.right_wrist[:3, 3] - a.intent.right_wrist[:3, 3])
+             for a, b in zip(homing, homing[1:])]
+    assert max(steps) <= src.p.home_max_lin * 0.02 + 1e-9
+    np.testing.assert_allclose(out[-1][2].intent.right_wrist, _wrist("right"), atol=1e-9)
+
+
+def test_home_raises_softly_through_the_node_and_shutdown_lowers_for_good():
+    """1 + 4 through NodeCore: the supervisor blends SONIC's arms up to HOME; a shutdown / external DISENGAGE
+    leaves STANDBY (SONIC's lowered arms) with no bounce back up; only a fresh model stream engages again."""
+    from xr_camera_teleop.sonic.adapter import vr_point
+    core = NodeCore(make_source({"kind": "ee", "auto_start": True, "overrides": {"idle_pose": "home"}}, FB), FB)
+    sonic, tick, ticks = FakeSonic(), None, []
+    t = 1000.0
+    for _ in range(200):
+        obs = sonic.obs(t, tick)
+        tick = core.step(t, OperatorData(ee=None), obs)
+        ticks.append(tick)
+        t += 0.02
+    assert not any(c.stop for tk in ticks for c in tk.life.commands)
+    assert ticks[-1].sup.state is State.ACTIVE
+    vr = [np.asarray(tk.planner["vr_position"][:3]) for tk in ticks if "vr_position" in tk.planner]
+    assert len(vr) > 50
+    assert max(np.linalg.norm(b - a) for a, b in zip(vr, vr[1:])) < 0.015          # blended, no jump
+    np.testing.assert_allclose(vr[-1], vr_point(_wrist("left"), "left"), atol=1e-6)
+    # shutdown: the node's DISENGAGE, then ee=None for release_s
+    obs = sonic.obs(t, tick)
+    tick = core.step(t, OperatorData(ee=None), obs, node_events=(Event.DISENGAGE,))
+    assert tick.sup.state is State.STANDBY
+    for _ in range(100):
+        t += 0.02
+        obs = sonic.obs(t, tick)
+        tick = core.step(t, OperatorData(ee=None), obs)
+        assert tick.sup.state is State.STANDBY and "vr_position" not in tick.planner
+        assert not any(c.stop for c in tick.life.commands)
+    # an external DISENGAGE without shutdown: a fresh model stream engages again (and re-arms HOME)
+    for _ in range(60):
+        t += 0.02
+        obs = sonic.obs(t, tick)
+        tick = core.step(t, OperatorData(ee=target(t - 0.01)), obs)
+    assert tick.sup.state is State.ACTIVE
+    for _ in range(150):
+        t += 0.02
+        obs = sonic.obs(t, tick)
+        tick = core.step(t, OperatorData(ee=None), obs)
+    assert tick.sup.state is State.ACTIVE and tick.input.status.get("ee_home")
+
+
+def test_node_cli_hold_home_sets_the_idle_pose(monkeypatch):
+    from xr_camera_teleop.fullbody import node
+    seen = {}
+    monkeypatch.setattr(node, "run", lambda source, *a, **k: seen.setdefault("p", source.p) and 0)
+    for argv, want in ((["--source", "ee", "--hold-home", "--no-log"], "home"),
+                       (["--source", "ee", "--ee-idle-pose", "home", "--no-log"], "home"),
+                       (["--source", "ee", "--no-log"], "none")):
+        seen.clear()
+        node.main(argv)
+        assert seen["p"].idle_pose == want
+    with pytest.raises(SystemExit):
+        node.main(["--source", "quest", "--hold-home", "--no-log"])
+
+
 # ---------------------------------------------------------------------------------------------------- relay
 
 def _load_relay_module():
