@@ -101,7 +101,10 @@ def main(argv=None):
 
     def report():
         line = relay.report()
-        (node.get_logger().error if relay.ee_runtime_enabled else node.get_logger().info)(line)
+        if relay.ee_runtime_enabled:
+            node.get_logger().error(line)
+        else:
+            node.get_logger().info(line)
 
     node.create_subscription(EECommand, a.topic, relay.on_command, 10)
     node.create_subscription(EEStatus, a.status_topic, on_status, 10)
