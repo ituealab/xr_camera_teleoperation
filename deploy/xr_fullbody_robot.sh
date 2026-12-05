@@ -80,9 +80,23 @@ check_single_writer() {
     return 1
   fi
   if [[ -f "$RUNTIME_ENV" ]]; then
-    local st
-    st=$(timeout 2 bash -c "source $(printf '%q' "$RUNTIME_ENV") >/dev/null 2>&1 && ros2 topic echo --once /ee/status 2>/dev/null" || true)
-    if grep -qE '^[[:space:]]*enabled:[[:space:]]*[Tt][Rr][Uu][Ee][[:space:]]*$' <<<"$st"; then
+    local st py_check
+    py_check='import time, rclpy
+from rclpy.node import Node
+from robot_runtime_interfaces.msg import EEStatus
+rclpy.init()
+n = Node("ee_single_writer_check")
+o = []
+n.create_subscription(EEStatus, "/ee/status", lambda m: o.append(bool(m.enabled)), 10)
+t0 = time.time()
+while not o and time.time() - t0 < 1.5:
+    rclpy.spin_once(n, timeout_sec=0.05)
+n.destroy_node()
+rclpy.shutdown()
+if o:
+    print("ENABLED" if o[0] else "DISABLED")'
+    st=$(timeout 3 bash -c "source $(printf '%q' "$RUNTIME_ENV") >/dev/null 2>&1 && python3 -c $(printf '%q' "$py_check")" 2>/dev/null || true)
+    if [[ "$st" == *ENABLED* ]]; then
       printf 'HATA (tek yazar kuralı): /ee/status enabled: true bildiriyor (SONIC ile iki lowcmd yazarı yasak).\n' >&2
       printf "Önce kapatın: ros2 service call /ee/set_enabled std_srvs/srv/SetBool '{data: false}'\n" >&2
       return 1
