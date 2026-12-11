@@ -5,7 +5,8 @@ The retarget is the repo's existing Dex3 pipeline, unchanged: WebXR joints -> wr
 (robot/vendor/hand_retargeting.py) -> thumb shaping toward poses taught on the real hands (robot/thumb_shaping.py),
 returned in Dex3 motor order (thumb0, thumb1, thumb2, middle0, middle1, index0, index1).
 
-Per side:
+Per side (hands.trigger_opens inverts the trigger: the idle controller hand is the fist, the trigger opens it, and a
+controller-driven arm whose controller went stale also holds the fist instead of opening):
   a controller held  its trigger closes the hand: rest + trigger (rest -> closed), the analog value, so held fully
                      the hand is a fist, released it opens (whatever the arm does: CONTROLLER or PARKED). `rest`
                      and `closed` share thumb_0 (-1.10, real convention: the thumb's flexion plane along the
@@ -59,6 +60,7 @@ class HandsParams:
     max_rate_rad_s: float = 8.0
     thumb_shaping: bool = True
     retarget: bool = True          # False: tracked hands hold rest (no retargeter, no torch); triggers still close
+    trigger_opens: bool = False    # True: inverted, a held controller rests as a fist and its trigger opens it
 
     @classmethod
     def from_config(cls, cfg: dict) -> "HandsParams":
@@ -111,8 +113,11 @@ def controller_target(params: HandsParams, side: str, controller) -> np.ndarray:
         value = float(getattr(controller, name, 0.0))
         return float(np.clip(value, 0.0, 1.0)) if np.isfinite(value) else 0.0
 
-    rest = params.rest_of(side)
-    q = rest + analog("trigger") * (params.closed_of(side) - rest)
+    rest, closed = params.rest_of(side), params.closed_of(side)
+    if params.trigger_opens:
+        q = closed + analog("trigger") * (rest - closed)
+    else:
+        q = rest + analog("trigger") * (closed - rest)
     finger = controller_pinch(controller)
     if finger is not None:
         active = [0, 1, 2, 3, 4] if finger == "middle" else [0, 1, 2, 5, 6]
@@ -180,6 +185,8 @@ class FingerTargets:
             controller = settings.fingers and c is not None
             if controller:
                 self._target[s], self._seq[s] = controller_target(self.p, s, c), None
+            elif settings.fingers and mode is HandMode.CONTROLLER and self.p.trigger_opens:
+                self._target[s], self._seq[s] = self.p.closed_of(s), None   # inverted: idle controller arm = fist
             elif (not settings.fingers or self.retargeter is None
                   or mode in (HandMode.PARKED, HandMode.CONTROLLER)):
                 self._target[s], self._seq[s] = self.p.rest_of(s), None

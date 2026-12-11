@@ -1,4 +1,6 @@
 """fullbody/hands.py: Dex3 finger targets by arm mode, rate limit; the real retarget on open / fist / pinch hands."""
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -198,3 +200,23 @@ def test_controller_grasps_obey_fingers_off_and_park_without_latching():
             tick += 1
         for s in SIDES:
             np.testing.assert_allclose(getattr(out, s), p.rest_of(s))
+
+
+def test_trigger_opens_inverts_the_controller_hand():
+    """hands.trigger_opens: an idle held controller (and a controller arm whose controller went stale) holds the fist;
+    the analog trigger opens toward rest; pinches still override their fingers, the other finger stays closed."""
+    p = HandsParams(retarget=False, trigger_opens=True)
+    for side in ("left", "right"):
+        np.testing.assert_allclose(controller_target(p, side, SimpleNamespace(trigger=0.0)), p.closed_of(side))
+        np.testing.assert_allclose(controller_target(p, side, SimpleNamespace(trigger=1.0)), p.rest_of(side))
+        half = controller_target(p, side, SimpleNamespace(trigger=0.5))
+        np.testing.assert_allclose(half, (p.rest_of(side) + p.closed_of(side)) / 2)
+        q = controller_target(p, side, SimpleNamespace(trigger=0.0, squeeze=1.0))
+        np.testing.assert_allclose(q[[3, 4]], p.closed_of(side)[[3, 4]])
+    ft = FingerTargets(p)
+    modes = {s: HandMode.CONTROLLER for s in ("left", "right")}
+    hands = {s: Hand() for s in ("left", "right")}
+    for tick in range(200):
+        out = ft.step(tick * 0.02, hands, modes, OperatorSettings(), {"right": SimpleNamespace(trigger=1.0)})
+    np.testing.assert_allclose(out.right, p.rest_of("right"), atol=1e-9)
+    np.testing.assert_allclose(out.left, p.closed_of("left"), atol=1e-9)     # stale/absent controller: fist

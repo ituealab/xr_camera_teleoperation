@@ -218,10 +218,12 @@ def test_right_stick_turns_left_stick_walks_one_controller_walks():
 
 
 def test_a_trigger_held_closes_that_hand_and_released_opens_it():
-    """With the controllers the arms follow them; a trigger held closes that side's Dex3 hand to the fist pose, its
-    release opens it again (the trigger has no other job). With the controller arms knob off the arms park and the
-    trigger still closes the hand."""
+    """With the controllers the arms follow them; a trigger held moves that side's Dex3 hand between its idle pose and
+    the opposite one, its release returns it (the trigger has no other job). hands.trigger_opens (the deployed
+    default) inverts it: the idle hand is the fist and the trigger opens it. With the controller arms knob off the
+    arms park and the trigger still drives the hand."""
     P = QuestParams.from_config(CFG["quest"]).hands
+    idle, pressed = ((P.closed_of, P.rest_of) if P.trigger_opens else (P.rest_of, P.closed_of))
     sc = intro(Script()).hold(1.0, "held")
     sc.add("right trigger", 1.5, lambda t, s: replace(s, pads={**s.pads, "right": replace(s.pads["right"], trigger=True)}))
     sc.add("released", 1.5, lambda t, s: replace(s, pads={**s.pads, "right": replace(s.pads["right"], trigger=False)}))
@@ -229,15 +231,15 @@ def test_a_trigger_held_closes_that_hand_and_released_opens_it():
     seg = {x.name: x for x in sc.segments}
     at = lambda name: ticks[int(seg[name].t1 / DT) - 1]
     assert at("held").input.status["hand_right"] == "controller"
-    assert np.allclose(at("held").sup.cmd.hands.right, P.rest_of("right"))
-    assert np.allclose(at("right trigger").sup.cmd.hands.right, P.closed_of("right"), atol=1e-6)
-    assert np.allclose(at("right trigger").sup.cmd.hands.left, P.rest_of("left"))          # the other hand stays
-    assert np.allclose(at("released").sup.cmd.hands.right, P.rest_of("right"), atol=1e-6)
+    assert np.allclose(at("held").sup.cmd.hands.right, idle("right"), atol=1e-6)
+    assert np.allclose(at("right trigger").sup.cmd.hands.right, pressed("right"), atol=1e-6)
+    assert np.allclose(at("right trigger").sup.cmd.hands.left, idle("left"), atol=1e-6)    # the other hand stays
+    assert np.allclose(at("released").sup.cmd.hands.right, idle("right"), atol=1e-6)
     off = UiAction(UiKind.SET, "controller_arms", False, t=0.0, seq=98)
     _, ticks = run(sc, ui={0.5: [off]})
     at = lambda name: ticks[int(seg[name].t1 / DT) - 1]
     assert at("right trigger").input.status["hand_right"] == "parked"
-    assert np.allclose(at("right trigger").sup.cmd.hands.right, P.closed_of("right"), atol=1e-6)
+    assert np.allclose(at("right trigger").sup.cmd.hands.right, pressed("right"), atol=1e-6)
 
 
 def test_a_failed_recalibration_takes_over_with_the_calibration_in_place():

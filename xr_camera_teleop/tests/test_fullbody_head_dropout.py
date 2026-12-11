@@ -105,7 +105,8 @@ def test_fresh_controller_arms_and_grasp_work_during_head_glitch(rig, invalid):
             np.testing.assert_array_equal(tk.input.intent.torso, rig.core.source._post.torso)
     assert tk.input.status["hand_right"] == "controller"
     assert np.linalg.norm(tk.sup.cmd.upper.right - rig.core.supervisor.postures.neutral.right) > .01
-    np.testing.assert_allclose(tk.sup.cmd.hands.right, rig.core.source.p.hands.closed_of("right"))
+    hp = rig.core.source.p.hands       # trigger held: the pose opposite the idle one (trigger_opens: open)
+    np.testing.assert_allclose(tk.sup.cmd.hands.right, (hp.rest_of if hp.trigger_opens else hp.closed_of)("right"))
     held_wrist = tk.sup.cmd.upper.right.copy()
     for i in range(8):
         tk = rig.step(Pose(pads=controller_pads(), x=-.15), head=head)
@@ -166,7 +167,8 @@ def test_stale_controller_releases_stick_buttons_and_grasp_during_head_hold(rig)
     assert tk.sup.cmd.base.mode is Mode.IDLE
     assert tk.input.status["hand_right"] == "hold"
     assert not tk.input.events
-    np.testing.assert_allclose(tk.sup.cmd.hands.right, rig.core.source.p.hands.rest_of("right"))
+    hp = rig.core.source.p.hands       # a stale grasp returns to the idle pose (trigger_opens: the fist)
+    np.testing.assert_allclose(tk.sup.cmd.hands.right, (hp.closed_of if hp.trigger_opens else hp.rest_of)("right"))
     # A full stream freeze still reaches the hard one-second cutoff.
     for _ in range(15):
         tk = rig.step(head=old.head, controllers=old.controllers)

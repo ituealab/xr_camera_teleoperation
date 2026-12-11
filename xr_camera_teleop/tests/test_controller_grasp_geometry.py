@@ -27,7 +27,8 @@ def model():
 
 @pytest.mark.parametrize("side,finger", product(SIDES, ("index", "middle")))
 def test_pinch_fingertips_both_approach_and_the_other_finger_obeys_trigger(model, side, finger):
-    p, data = load_params(), mujoco.MjData(model)
+    from dataclasses import replace
+    p, data = replace(load_params(), trigger_opens=False), mujoco.MjData(model)
     opened = measure(model, data, side, p.rest_of(side))
     c = Controller(squeeze=1) if finger == "index" else Controller(b=True)
     pinched = measure(model, data, side, controller_target(p, side, c))
@@ -73,7 +74,7 @@ def test_every_mode_transition_is_free_of_thumb_finger_penetration(model, side):
     data = mujoco.MjData(model)
     worst = 1
     for start, end in product(MODES.values(), repeat=2):
-        ft = FingerTargets(HandsParams(retarget=False, rest=p.rest, closed=p.closed,
+        ft = FingerTargets(HandsParams(retarget=False, rest=p.rest, closed=p.closed, trigger_opens=p.trigger_opens,
                                       index_pinch=p.index_pinch, middle_pinch=p.middle_pinch))
         for tick in range(70):
             ft.step(tick * 0.02, {s: Hand() for s in SIDES},

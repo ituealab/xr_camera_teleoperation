@@ -195,6 +195,7 @@ quest:
     closed:                      # a controller's trigger held fully: fingers curled in, the thumb flexed between them
       left: [-1.10, 0.69, 1.54, -1.25, -1.45, -1.25, -1.45]    # thumb_0 = the open pose's: closing only flexes
       right: [-1.10, -0.69, -1.54, 1.25, 1.45, 1.25, 1.45]
+    trigger_opens: true          # inverted: idle controller hand = full fist, trigger opens it (analog)
     max_rate_rad_s: 8.0
     thumb_shaping: true
 
